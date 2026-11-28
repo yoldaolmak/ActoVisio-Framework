@@ -37,6 +37,15 @@ def test_high_quality_unrelated_images_abstain_and_cannot_be_alternatives():
     result = validate_intent_proof(proof)
     assert any(e["code"] == "intent_contextual_evidence_missing" for e in result["errors"])
 
+    check = next(c for c in entry["hard_constraints"] if c["code"] == "contextual_evidence")
+    check["status"] = "passed"
+    proof["summary"]["hard_constraint_failures"] = 0
+    result = validate_intent_proof(proof)
+    assert any(e["code"] == "intent_contextual_evidence_inconsistent" for e in result["errors"])
+    entry["hard_constraints"].remove(check)
+    result = validate_intent_proof(proof)
+    assert any(e["code"] == "intent_contextual_evidence_required" for e in result["errors"])
+
 
 def test_unicode_punctuation_and_real_context_can_still_select():
     brief = VisualBrief(article_title="İzmir: Kemeraltı", topic="İzmir Kemeraltı")
