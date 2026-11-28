@@ -231,6 +231,15 @@ def validate_intent_proof(
                         ))
                     if constraint.get("status") == "failed" and constraint_group == "hard_constraints":
                         entry_failed = True
+                        if (
+                            constraint.get("code") == "contextual_evidence"
+                            and assignment == AssignmentState.ASSIGNED.value
+                        ):
+                            errors.append(_issue(
+                                "intent_contextual_evidence_missing",
+                                constraint_path,
+                                "Assigned candidate lacks contextual evidence.",
+                            ))
             if entry_failed:
                 hard_failure_entries += 1
 
