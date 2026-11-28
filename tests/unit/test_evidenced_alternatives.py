@@ -16,6 +16,7 @@ from actovisio_framework.decision_pack import (
 )
 from actovisio_framework.engine.planner import build_visual_plan
 from actovisio_framework.review import preview_decision_pack
+from actovisio_framework.testing import sample_candidate
 from actovisio_framework.validation import validate_visual_plan
 
 
@@ -28,7 +29,13 @@ def _real_planning_slice():
         ROOT / "examples/articles/travel-guide.md",
         profile,
         use_real_sources=False,
-        fallback_candidates=MOCK_CANDIDATES,
+        fallback_candidates=[
+            {**sample_candidate("kyoto-temple"), "provider": "local",
+             "keywords": ["kyoto", "itinerary", "temple"]},
+            {**sample_candidate("kyoto-bamboo"), "provider": "local",
+             "keywords": ["kyoto", "itinerary", "bamboo"]},
+            *MOCK_CANDIDATES,
+        ],
         fallback_mode="demo",
     )
     validation = validate_visual_plan(plan)
@@ -137,7 +144,7 @@ def test_legacy_packs_without_alternatives_remain_compatible():
 
 def test_empty_and_duplicate_evidenced_alternatives_are_guarded():
     pack = build_decision_pack(_real_planning_slice())
-    slot = next(s for s in pack["slots"] if s["alternatives"])
+    slot = next(s for s in pack["slots"] if s["alternatives"] and s["proposal"]["candidate_id"])
     slot["alternatives"].append(copy.deepcopy(slot["alternatives"][0]))
     validation = validate_decision_pack(pack)
     assert "decision_pack_duplicate_alternative" in {
