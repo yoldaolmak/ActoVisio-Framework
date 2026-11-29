@@ -116,3 +116,39 @@ def test_public_planners_use_h3_and_dimensions(tmp_path, monkeypatch):
         assert plan["provenance_packs"][0]["slot_id"] == child["slot_id"]
         assert plan["cms_placement"]["placements"][0]["target_section"] == "White Tower"
         assert validate_visual_plan(plan)["status"] == "passed"
+
+
+def test_removed_dimension_policy_does_not_validate_relaxed_receipt():
+    brief = VisualBrief.from_html("<h2>Temples</h2><p>Temple gates</p>", title="Kyoto")
+    candidate = _candidate("temple", ["kyoto", "temples", "temple", "gates"])
+    plan = build_visual_plan(None, _profile(inline_minimum_height=500), brief=brief,
+                             use_real_sources=False, fallback_candidates=[candidate])
+    proof = plan["intent_proof"]
+    next(s for s in proof["graph"]["slots"] if s["slot_id"] == "section_0").pop("dimension_policy")
+    assert validate_intent_proof(proof)["status"] == "failed"
+
+
+def test_subsection_with_only_parent_context_cannot_claim_positive_score():
+    brief = VisualBrief.from_html(
+        "<h2>Markets</h2><p>Markets</p><h3>Markets</h3><p>Markets</p>",
+        title="City", include_subsections=True,
+    )
+    # Exercise the scoring boundary with a child whose terms all occur in its parent.
+    parent = brief.image_slots[1]
+    child = dict(parent, slot_id="subsection_manual", parent_slot_id=parent["slot_id"])
+    brief.image_slots.append(child)
+    score = score_candidate(_candidate("market", ["city", "markets"]), child, brief,
+                            profile=_profile(inline_minimum_height=500))
+    assert score.section_relevance == 0
+
+
+def test_h3_placement_cannot_be_redirected():
+    brief = VisualBrief.from_html(
+        "<h2>Attractions</h2><p>Explore landmarks</p><h3>White Tower</h3><p>Waterfront landmark</p>",
+        title="City", include_subsections=True,
+    )
+    plan = build_visual_plan(None, _profile(inline_minimum_height=500), brief=brief,
+                             use_real_sources=False,
+                             fallback_candidates=[_candidate("tower", ["white", "tower", "waterfront", "landmark"])])
+    plan["cms_placement"]["placements"][0]["target_section"] = "Attractions"
+    assert any(e["code"] == "subsection_target_mismatch" for e in validate_visual_plan(plan)["errors"])
