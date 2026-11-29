@@ -22,6 +22,15 @@ clean-install, CLI, and Decision Pack verification. The immutable Git tag and
 GitHub Release bind the exact published source commit. Product integration has
 its own acceptance gate.
 
+## Development candidate
+
+**0.15.0 is unreleased.** This candidate prepares additive visual decision
+improvements for review and clean-wheel testing. The stable release remains
+0.14.0; no release request, tag, PyPI upload, legacy shim publication or
+consumer dependency update is authorized by this preparation. See the
+[candidate notes](release-notes/v0.15.0.md). Actual model and downstream
+product acceptance remain separate.
+
 ## Legacy compatibility (pictovap)
 
 - Published legacy release: **0.13.0** (`2026-11-24`)
