@@ -96,6 +96,8 @@ def test_lm_studio_uses_template_output_budget(tmp_path):
 
     assert result["alt"] == "short"
     assert captured["max_tokens"] == MINIMAL.max_output_tokens
+    url = captured["messages"][1]["content"][1]["image_url"]["url"]
+    assert url == "data:image/jpeg;base64," + base64.b64encode(b"jpeg-bytes").decode()
 
 
 def test_gemini_image_payload_is_downscaled_for_token_budget(tmp_path):
@@ -154,3 +156,101 @@ def test_vision_chain_prefers_lm_studio_when_available(tmp_path):
 
     assert result["source"] == "lm_studio"
     mock_gemini.assert_not_called()
+
+
+def test_context_independent_local_observation_payload_and_receipt(tmp_path, monkeypatch):
+    import hashlib
+    from PIL import Image
+    from actovisio_framework.engine import vision_chain
+    from actovisio_framework.core.media_quality import compare_visual_observation
+
+    path = tmp_path / "misleading-airport.jpg"
+    Image.new("RGB", (1200, 800), "blue").save(path)
+    requests = []
+
+    class Response:
+        def __init__(self, value):
+            self.value = value
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps(self.value).encode()
+
+    class Opener:
+        def open(self, request, timeout):
+            requests.append(request)
+            if request.full_url.endswith("/models"):
+                return Response({"data": [{"id": "local-test"}]})
+            return Response({"choices": [{"message": {"content": json.dumps({
+                "visible_subjects": ["train", "platform"],
+                "uncertain": ["station name"],
+                "keywords": ["airport"],
+            })}}]})
+
+    monkeypatch.setattr(vision_chain.urllib.request, "build_opener", lambda *_args: Opener())
+    with patch.object(vision_chain, "_analyze_gemini_flash") as remote:
+        receipt = vision_chain.observe_local_image(str(path))
+        remote.assert_not_called()
+    assert receipt["status"] == "observed"
+    assert receipt["model"] == "local-test"
+    assert receipt["image_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert receipt["visible_subjects"] == ["train", "platform"]
+    assert "airport" not in str(receipt)
+    body = json.loads(requests[1].data)
+    content = body["messages"][1]["content"]
+    assert "airport" not in content[0]["text"]
+    prefix, encoded = content[1]["image_url"]["url"].split(",", 1)
+    assert prefix == "data:image/jpeg;base64"
+    payload = base64.b64decode(encoded)
+    assert hashlib.sha256(payload).hexdigest() == receipt["input_sha256"]
+    assert max(Image.open(io.BytesIO(payload)).size) == 1024
+    assert all(r.full_url.startswith("http://localhost:1234/") for r in requests)
+    match = compare_visual_observation(receipt, "tren", image_sha256=receipt["image_sha256"])
+    assert match["status"] == "anchor_match"
+    missing = compare_visual_observation(receipt, "airport", image_sha256=receipt["image_sha256"])
+    assert missing["status"] == "no_supported_anchor"
+    assert compare_visual_observation(receipt, "tren", image_sha256="a" * 64)["status"] == "not_evaluable"
+
+
+def test_local_observation_never_falls_back_or_accepts_invalid_input(tmp_path):
+    from PIL import Image
+    from actovisio_framework.engine import vision_chain
+
+    invalid = tmp_path / "not-an-image.jpg"
+    invalid.write_text("secret text", encoding="utf-8")
+    valid = tmp_path / "image.png"
+    Image.new("RGB", (20, 20), "white").save(valid)
+    with patch.object(vision_chain, "_analyze_lm_studio", side_effect=RuntimeError("secret")) as local, \
+            patch.object(vision_chain, "_analyze_gemini_flash") as remote:
+        assert vision_chain.observe_local_image(str(invalid))["status"] == "not_evaluable"
+        local.assert_not_called()
+        result = vision_chain.observe_local_image(str(valid))
+        assert result["status"] == "not_evaluable"
+        assert "secret" not in str(result)
+        remote.assert_not_called()
+
+
+def test_uncertainty_is_not_positive_observation():
+    from actovisio_framework.core.media_quality import compare_visual_observation, observation_subjects
+
+    digest = "a" * 64
+    receipt = {
+        "status": "observed", "source": "lm_studio", "context_independent": True,
+        "image_sha256": digest, "visible_subjects": ["train"], "uncertain": ["train"],
+    }
+    result = compare_visual_observation(receipt, "tren", image_sha256=digest)
+    assert result["status"] == "no_supported_anchor"
+    assert result["identity_verified"] is False
+    with pytest.raises(ValueError):
+        observation_subjects({"visible_subjects": ["train"], "uncertain": "unknown"})
+
+
+def test_local_observation_transport_rejects_redirect():
+    from actovisio_framework.engine.vision_chain import _NoLocalRedirect
+
+    assert _NoLocalRedirect().redirect_request(None, None, 302, "", {}, "https://example.test") is None
