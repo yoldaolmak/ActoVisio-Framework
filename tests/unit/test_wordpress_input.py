@@ -225,3 +225,30 @@ def test_upload_media_declares_the_file_s_own_content_type(monkeypatch, tmp_path
 
     assert result["success"] is True
     assert sent["Content-Type"] == "image/png"
+
+
+def test_supplied_post_context_needs_no_wordpress_credential(monkeypatch, tmp_path):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the Framework must not read WordPress itself")
+
+    monkeypatch.setattr("actovisio_framework.services.wordpress.fetch_post_context", forbidden)
+    context = {"id": 42, "title": "Alpha", "content_raw": "<h2>One</h2><p>Text about one.</p>"}
+    plan = create_wordpress_visual_plan(42, site="newsroom", post_context=context)
+    assert plan["source_path"] == "wordpress://newsroom/posts/42"
+    assert plan["visual_brief"]["article_title"] == "Alpha"
+    assert plan["visual_brief"]["article_id"] == "42"
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {},
+        {"id": 43, "title": "A", "content_raw": "x"},
+        {"id": "42", "title": "A", "content_raw": "x"},
+        {"id": 42, "title": "A"},
+        {"id": 42, "title": "A", "content_raw": ""},
+    ],
+)
+def test_supplied_post_context_must_describe_the_post(context):
+    with pytest.raises(ValueError):
+        create_wordpress_visual_plan(42, post_context=context)
