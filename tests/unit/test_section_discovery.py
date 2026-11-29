@@ -143,3 +143,63 @@ def test_actual_local_adapter_discovers_filename_evidence(tmp_path, monkeypatch)
     }
     assert len(plan["runtime"]["section_discovery"]) == 2
     assert validate_visual_plan(plan)["status"] == "passed"
+
+
+def test_discovery_keeps_subject_when_parent_and_sibling_repeat_it():
+    from actovisio_framework.engine.planner import _section_discovery_query
+    from actovisio_framework.engine.scoring import section_context_evidence
+
+    # Real editorial heading pattern, reduced to a synthetic fixture.
+    brief = VisualBrief.from_html(
+        "<h2>Konaklama</h2><h3>Aristoteles Meydanı &amp; Merkez</h3><p>Oteller</p>"
+        "<h2>Gezilecek Yerler</h2><p>Beyaz Kule sahil</p>"
+        "<h3>1. Beyaz Kule – Şehrin Simgesi Ve Sahil Bekçisi</h3><p>Deniz kenarında</p>"
+        "<h3>2. Aristoteles Meydanı – Selanik’in Kalbi Ve Buluşma Noktası</h3><p>Akşamüstünden artar</p>",
+        title="Selanik Gezi Rehberi", include_subsections=True,
+    )
+    targets = {slot["target_heading"]: slot for slot in brief.image_slots if "target_heading" in slot}
+    for prefix, expected in (("1. Beyaz Kule", "beyaz kule"), ("2. Aristoteles", "aristoteles meydanı")):
+        slot = next(slot for heading, slot in targets.items() if heading.startswith(prefix))
+        evidence = section_context_evidence({}, slot, brief)
+        assert evidence["applicable"]
+        assert _section_discovery_query(slot, evidence) == expected
+
+
+def test_discovery_resolves_shared_candidate_contention_with_h3_policy():
+    class SharedProvider:
+        def __init__(self):
+            self.calls = []
+
+        def search_candidates(self, query, count):
+            self.calls.append((query, count))
+            if count == 8:
+                return [{**_candidate("shared", ["kyoto", "temple", "gates", "bamboo", "groves"]),
+                         "width": 800, "height": 500, "license": "owned"}]
+            for subject, words in (("temple", ["temple", "gates"]), ("bamboo", ["bamboo", "groves"])):
+                if subject in query:
+                    return [{**_candidate(subject, ["kyoto", *words]),
+                             "width": 800, "height": 500, "license": "owned"}]
+            return []
+
+    html = "<h2>Attractions</h2><h3>Temple gates</h3><h3>Bamboo groves</h3>"
+    def plan(enabled):
+        brief = VisualBrief.from_html(html, title="Kyoto", include_subsections=True)
+        provider = SharedProvider()
+        profile = PublisherProfile(
+            profile_id="test", brand_name="Test",
+            editorial_preferences={"section_discovery": enabled, "inline_minimum_height": 500},
+        )
+        return build_visual_plan(None, profile, brief=brief, use_real_sources=False,
+                                 provider_adapter=provider), provider
+
+    before, _ = plan(False)
+    after, provider = plan(True)
+    assert before["planning_diagnostics"]["section_evidence_priority"]["filled_with_positive_evidence"] == 1
+    assert after["planning_diagnostics"]["section_evidence_priority"]["filled_with_positive_evidence"] == 2
+    assigned = [p for p in after["provenance_packs"] if p["slot_id"].startswith("subsection_")]
+    assert len(assigned) == 2
+    assert len({p["image_id"] for p in assigned}) == 2
+    assert all(p["slot_id"] != "featured" for p in after["provenance_packs"])
+    assert len(provider.calls) <= 4
+    assert all(count == 3 for _, count in provider.calls[1:])
+    assert validate_visual_plan(after)["status"] == "passed"
