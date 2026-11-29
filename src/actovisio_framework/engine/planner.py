@@ -9,6 +9,7 @@ the returned plan, so a terminal view can never diverge from the artifact.
 from __future__ import annotations
 
 import hashlib
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -21,14 +22,19 @@ from actovisio_framework.core.primitives import (
     VisualBrief,
 )
 from actovisio_framework.core.profile import PublisherProfile
-from actovisio_framework.core.selection import select_assignments
+from actovisio_framework.core.selection import (
+    SelectionPolicy,
+    _eligible,
+    _reserve_positive_assignments,
+    select_assignments,
+)
 from actovisio_framework.core.sources import (
     UNKNOWN,
     SourceAttempt,
     fetch_candidates_with_evidence,
 )
 from actovisio_framework.core.visual_similarity import collect_candidate_fingerprints
-from actovisio_framework.engine.scoring import score_candidate, section_context_evidence
+from actovisio_framework.engine.scoring import _ordered_context_terms, score_candidate, section_context_evidence
 from actovisio_framework.intent import compile_intent_proof
 from actovisio_framework.testing.contracts import assert_image_source_contract
 
@@ -42,6 +48,39 @@ def _not_queried(profile: PublisherProfile | None, reason: str) -> list[SourceAt
         SourceAttempt(source=name, state=UNKNOWN, reason=reason)
         for name in (profile.image_sources if profile else ())
     ]
+
+
+def _section_discovery_query(slot: Mapping[str, Any], evidence: Mapping[str, Any]) -> str:
+    """Search for the subject, not just the words that distinguish its placement."""
+    heading = str(slot.get("target_heading", ""))
+    leading_heading = re.split(r"\s+[–—-]\s+", heading, maxsplit=1)[0]
+    subject = _ordered_context_terms(leading_heading)[:4]
+    if subject:
+        # Keep named subjects even if a parent or another slot mentions them.
+        # Distinctive prose is useful for ranking, but must not displace the
+        # subject in a bounded retrieval query.
+        return " ".join(subject)
+    return " ".join(evidence["heading_terms"][:4] + evidence["excerpt_terms"][:2])
+
+
+def _covered_section_slots(
+    brief: VisualBrief, profile: PublisherProfile, candidates: Sequence[dict[str, Any]],
+    applicable_slots: Sequence[dict[str, Any]],
+) -> set[str]:
+    """Reuse selection's matching and eligibility gates, without score optimization."""
+    policy = SelectionPolicy()
+    eligible = {}
+    priority = {}
+    for slot in applicable_slots:
+        slot_id = slot["slot_id"]
+        scores = [
+            score for candidate in candidates
+            if _eligible(score := score_candidate(candidate, slot, brief, profile=profile), policy)
+            and score.section_relevance > 0
+        ]
+        eligible[slot_id] = scores
+        priority[slot_id] = frozenset(score.candidate_id for score in scores)
+    return set(_reserve_positive_assignments(eligible, priority))
 
 
 def _discover_section_candidates(
@@ -77,22 +116,21 @@ def _discover_section_candidates(
             pool[key] = deepcopy(candidate)
     initial_conflicts = len(blocked)
     searched: set[str] = set()
-    for slot in brief.image_slots:
-        if len(receipts) >= 3:
+    targets = [
+        (slot, _section_discovery_query(slot, evidence))
+        for slot in brief.image_slots
+        if (evidence := section_context_evidence({}, slot, brief))["applicable"]
+    ]
+    applicable_slots = [slot for slot, _ in targets]
+    while len(receipts) < 3:
+        covered = _covered_section_slots(brief, profile, list(pool.values()), applicable_slots)
+        target = next((
+            (slot, query) for slot, query in targets
+            if slot["slot_id"] not in covered and query and query not in searched
+        ), None)
+        if target is None:
             break
-        evidence = section_context_evidence({}, slot, brief)
-        if not evidence["applicable"]:
-            continue
-        if any(
-            (score := score_candidate(candidate, slot, brief, profile=profile)).decision == "selected"
-            and score.section_relevance > 0
-            for candidate in pool.values()
-        ):
-            continue
-        terms = evidence["heading_terms"][:4] + evidence["excerpt_terms"][:2]
-        query = " ".join(terms)
-        if not query or query in searched:
-            continue
+        slot, query = target
         searched.add(query)
         receipt: dict[str, Any] = {
             "slot_id": slot["slot_id"], "query": query,
