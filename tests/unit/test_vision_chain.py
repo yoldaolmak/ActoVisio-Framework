@@ -186,7 +186,7 @@ def test_context_independent_local_observation_payload_and_receipt(tmp_path, mon
             requests.append(request)
             if request.full_url.endswith("/models"):
                 return Response({"data": [{"id": "local-test"}]})
-            return Response({"choices": [{"message": {"content": json.dumps({
+            return Response({"model": "local-test", "choices": [{"message": {"content": json.dumps({
                 "visible_subjects": ["train", "platform"],
                 "uncertain": ["station name"],
                 "keywords": ["airport"],
@@ -209,7 +209,7 @@ def test_context_independent_local_observation_payload_and_receipt(tmp_path, mon
     payload = base64.b64decode(encoded)
     assert hashlib.sha256(payload).hexdigest() == receipt["input_sha256"]
     assert max(Image.open(io.BytesIO(payload)).size) == 1024
-    assert all(r.full_url.startswith("http://localhost:1234/") for r in requests)
+    assert all(r.full_url.startswith("http://127.0.0.1:1234/") for r in requests)
     match = compare_visual_observation(receipt, "tren", image_sha256=receipt["image_sha256"])
     assert match["status"] == "anchor_match"
     missing = compare_visual_observation(receipt, "airport", image_sha256=receipt["image_sha256"])
@@ -241,7 +241,8 @@ def test_uncertainty_is_not_positive_observation():
     digest = "a" * 64
     receipt = {
         "status": "observed", "source": "lm_studio", "context_independent": True,
-        "image_sha256": digest, "visible_subjects": ["train"], "uncertain": ["train"],
+        "image_sha256": digest, "input_sha256": "b" * 64, "model": "local-test",
+        "visible_subjects": ["train"], "uncertain": ["train"],
     }
     result = compare_visual_observation(receipt, "tren", image_sha256=digest)
     assert result["status"] == "no_supported_anchor"
@@ -254,3 +255,63 @@ def test_local_observation_transport_rejects_redirect():
     from actovisio_framework.engine.vision_chain import _NoLocalRedirect
 
     assert _NoLocalRedirect().redirect_request(None, None, 302, "", {}, "https://example.test") is None
+
+
+@pytest.mark.parametrize("phrase", ["no train", "possibly a train", "platform without train", "not a train"])
+def test_nonaffirmative_subject_is_not_positive_evidence(phrase):
+    from actovisio_framework.core.media_quality import compare_visual_observation, observation_subjects
+
+    digest = "a" * 64
+    receipt = {
+        "status": "observed", "source": "lm_studio", "context_independent": True,
+        "image_sha256": digest, "input_sha256": "b" * 64, "model": "local-test",
+        "visible_subjects": [phrase], "uncertain": [],
+    }
+    assert observation_subjects(receipt) == ([], [phrase])
+    assert compare_visual_observation(receipt, "tren", image_sha256=digest)["status"] == "no_supported_anchor"
+
+
+@pytest.mark.parametrize("field", ["input_sha256", "model"])
+def test_incomplete_observation_receipt_is_not_evaluable(field):
+    from actovisio_framework.core.media_quality import compare_visual_observation
+
+    digest = "a" * 64
+    receipt = {
+        "status": "observed", "source": "lm_studio", "context_independent": True,
+        "image_sha256": digest, "input_sha256": "b" * 64, "model": "local-test",
+        "visible_subjects": ["train"], "uncertain": [],
+    }
+    del receipt[field]
+    assert compare_visual_observation(receipt, "tren", image_sha256=digest)["status"] == "not_evaluable"
+
+
+def test_local_observation_rejects_mismatched_model_response(tmp_path, monkeypatch):
+    from PIL import Image
+    from actovisio_framework.engine import vision_chain
+
+    path = tmp_path / "image.png"
+    Image.new("RGB", (20, 20), "white").save(path)
+
+    class Response:
+        def __init__(self, value):
+            self.value = value
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps(self.value).encode()
+
+    class Opener:
+        def open(self, request, timeout):
+            if request.full_url.endswith("/models"):
+                return Response({"data": [{"id": "expected-model"}]})
+            return Response({"model": "different-model", "choices": [{"message": {
+                "content": '{"visible_subjects":["train"],"uncertain":[]}',
+            }}]})
+
+    monkeypatch.setattr(vision_chain.urllib.request, "build_opener", lambda *_args: Opener())
+    assert vision_chain.observe_local_image(str(path))["status"] == "not_evaluable"
