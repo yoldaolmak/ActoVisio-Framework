@@ -49,6 +49,37 @@ def _string(value: Any, code: str, path: str, errors: list[dict[str, str]]) -> b
     return True
 
 
+def _valid_positive_section_evidence(context: Mapping[str, Any], observed: Any) -> bool:
+    """Validate additive positive-evidence receipts, not actual image contents."""
+    if context.get("applicable") is not True:
+        return False
+    groups: dict[str, set[str]] = {}
+    for key in ("heading_terms", "excerpt_terms", "heading_matches", "excerpt_matches", "target_matches"):
+        terms = context.get(key)
+        if not isinstance(terms, list) or not all(isinstance(term, str) and term for term in terms):
+            return False
+        if len(set(terms)) != len(terms):
+            return False
+        groups[key] = set(terms)
+    heading, excerpt = groups["heading_terms"], groups["excerpt_terms"]
+    hm, em = groups["heading_matches"], groups["excerpt_matches"]
+    if not (heading or excerpt) or heading & excerpt or not hm <= heading or not em <= excerpt:
+        return False
+    if hm | em != groups["target_matches"]:
+        return False
+    expected = round(
+        ((2.0 if excerpt else 3.0) * len(hm) / len(heading) if heading else 0.0)
+        + ((1.0 if heading else 3.0) * len(em) / len(excerpt) if excerpt else 0.0),
+        2,
+    )
+    return (
+        not isinstance(observed, bool)
+        and isinstance(observed, (int, float))
+        and observed == expected
+        and context.get("positive_score") == expected
+    )
+
+
 def validate_intent_proof(
     proof: Any,
     *,
@@ -87,6 +118,7 @@ def validate_intent_proof(
     graph_slot_ids: list[str] = []
     contextual_slots: set[str] = set()
     section_context_slots: set[str] = set()
+    positive_section_slots: set[str] = set()
     if graph is not None:
         if graph.get("schema_version") != INTENT_SCHEMA_VERSION:
             errors.append(_issue(
@@ -130,6 +162,8 @@ def validate_intent_proof(
                             contextual_slots.add(str(slot_id))
                         if constraint.get("code") == "section_context_consistency" and kind == "hard":
                             section_context_slots.add(str(slot_id))
+                        if constraint.get("code") == "section_positive_evidence" and kind == "soft":
+                            positive_section_slots.add(str(slot_id))
                         if kind not in _CONSTRAINT_KINDS:
                             errors.append(_issue(
                                 "intent_constraint_kind",
@@ -214,6 +248,7 @@ def validate_intent_proof(
             entry_failed = False
             contextual_checks = 0
             section_context_checks = 0
+            positive_section_checks = 0
             for constraint_group, constraint_list in (
                 ("hard_constraints", hard_constraints),
                 ("soft_constraints", soft_constraints),
@@ -293,6 +328,21 @@ def validate_intent_proof(
                                 constraint_path,
                                 "Assigned candidate has unresolved competing section evidence.",
                             ))
+                    if (
+                        constraint.get("code") == "section_positive_evidence"
+                        and constraint_group == "soft_constraints"
+                    ):
+                        positive_section_checks += 1
+                        evidence = entry.get("evidence")
+                        context = evidence.get("section_context") if isinstance(evidence, Mapping) else None
+                        observed = constraint.get("observed")
+                        valid = isinstance(context, Mapping) and _valid_positive_section_evidence(context, observed)
+                        if not valid or (bool(observed) != (constraint.get("status") == "passed")):
+                            errors.append(_issue(
+                                "intent_section_positive_inconsistent",
+                                constraint_path,
+                                "Positive section evidence must match its recorded terms and score.",
+                            ))
                     if constraint.get("status") == "failed" and constraint_group == "hard_constraints":
                         entry_failed = True
                         if (
@@ -315,6 +365,12 @@ def validate_intent_proof(
                     "intent_section_context_required",
                     f"{path}.hard_constraints",
                     "Declared section context requires exactly one hard evaluation.",
+                ))
+            if str(slot_id) in positive_section_slots and positive_section_checks != 1:
+                errors.append(_issue(
+                    "intent_section_positive_required",
+                    f"{path}.soft_constraints",
+                    "Declared positive section evidence requires exactly one evaluation.",
                 ))
             if entry_failed:
                 hard_failure_entries += 1

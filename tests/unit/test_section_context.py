@@ -62,3 +62,39 @@ def test_featured_does_not_inherit_inline_section_conflict():
     brief = _brief()
     candidate = _candidate("bamboo", ["kyoto", "visit", "bamboo"])
     assert score_candidate(candidate, brief.image_slots[0], brief).decision == "selected"
+
+
+def test_heading_evidence_outweighs_incidental_excerpt_and_generic_article_fit():
+    brief = _brief()
+    slot = brief.image_slots[1]
+    generic = _candidate("generic", ["kyoto", "visit"])
+    heading = _candidate("heading", ["kyoto", "visit", "temple", "gates"])
+    excerpt = _candidate("excerpt", ["kyoto", "visit", "stone", "lanterns"])
+    scores = [score_candidate(c, slot, brief) for c in (generic, heading, excerpt)]
+    assert scores[0].section_relevance == 0
+    assert scores[1].section_relevance > scores[2].section_relevance > 0
+    assert scores[1].final_score > scores[0].final_score
+    # A generic image remains a general-context fallback; its proof cannot
+    # assert positive target evidence.
+    plan = build_visual_plan(
+        None, PublisherProfile.get_default_profile(), use_real_sources=False,
+        brief=brief, fallback_candidates=[generic, heading, excerpt],
+    )
+    proof = plan["intent_proof"]
+    entries = {e["candidate_id"]: e for e in proof["ledger"] if e["slot_id"] == "temple"}
+    positive = lambda e: next(c for c in e["soft_constraints"] if c["code"] == "section_positive_evidence")
+    assert positive(entries["generic"])["status"] == "failed"
+    assert positive(entries["heading"])["status"] == "passed"
+    assert entries["heading"]["assignment"] == "assigned"
+    assert validate_intent_proof(proof)["status"] == "passed"
+    positive(entries["generic"])["status"] = "passed"
+    assert any(e["code"] == "intent_section_positive_inconsistent"
+               for e in validate_intent_proof(proof)["errors"])
+
+
+def test_shared_sibling_and_article_words_do_not_create_positive_section_evidence():
+    brief = _brief()
+    slot = brief.image_slots[1]
+    slot["target_heading"] = "Kyoto temple river"
+    score = score_candidate(_candidate("shared", ["kyoto", "visit", "river"]), slot, brief)
+    assert score.section_relevance == 0

@@ -64,13 +64,32 @@ def section_context_evidence(
     for sibling in brief.image_slots:
         if sibling.get("slot_id") != slot.get("slot_id") and not _is_featured(sibling):
             other.update(_slot_terms(sibling) - article_terms)
-    target_matches = sorted(keywords & (target - other))
+    discriminating = target - other
+    heading_terms = _context_terms(str(slot.get("target_heading", ""))) & discriminating
+    excerpt_terms = discriminating - heading_terms
+    heading_matches = sorted(keywords & heading_terms)
+    excerpt_matches = sorted(keywords & excerpt_terms)
+    target_matches = sorted(keywords & discriminating)
     competing_matches = sorted(keywords & (other - target))
-    applicable = not _is_featured(slot) and bool(target - other)
+    applicable = not _is_featured(slot) and bool(discriminating)
+    # Heading evidence is less diluted by incidental prose. Keep the existing
+    # 0..3 section score range, including when only one channel is available.
+    heading_weight = 2.0 if excerpt_terms else 3.0
+    excerpt_weight = 1.0 if heading_terms else 3.0
+    positive_score = (
+        heading_weight * len(heading_matches) / len(heading_terms) if heading_terms else 0.0
+    ) + (
+        excerpt_weight * len(excerpt_matches) / len(excerpt_terms) if excerpt_terms else 0.0
+    )
     return {
         "applicable": applicable,
         "article_matches": sorted(keywords & article_terms),
         "target_matches": target_matches,
+        "heading_matches": heading_matches,
+        "excerpt_matches": excerpt_matches,
+        "heading_terms": sorted(heading_terms),
+        "excerpt_terms": sorted(excerpt_terms),
+        "positive_score": round(positive_score, 2),
         "competing_matches": competing_matches,
         "conflict": applicable and bool(competing_matches) and not target_matches,
     }
@@ -95,6 +114,8 @@ def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: Visu
     section_evidence = section_context_evidence(candidate, slot, brief)
     section_overlap = len(section_words & kw)
     section_rel = min(section_overlap / max(len(section_words), 1) * 3.0, 3.0) if section_words else 0.0
+    if section_evidence["applicable"]:
+        section_rel = section_evidence["positive_score"]
 
     # Technical quality: based on resolution
     w = candidate.get("width", 0)
@@ -163,7 +184,7 @@ def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: Visu
         reason = f"Strong fit: contextual={contextual:.1f}, quality={tech:.1f}, license={license_conf:.1f}"
         if section_evidence["applicable"]:
             if section_evidence["target_matches"]:
-                reason += "; target-specific keyword evidence"
+                reason += f"; target-specific keyword evidence (section={section_rel:.2f}/3)"
             else:
                 reason += "; article-level fit only, section-specific evidence not established"
     else:
