@@ -25,12 +25,16 @@ _GENERIC_TERMS = frozenset({
 })
 
 
-def _context_terms(value: str) -> set[str]:
+def _ordered_context_terms(value: str) -> list[str]:
     normalized = unicodedata.normalize("NFC", value).casefold().replace("i\u0307", "i")
-    return {
+    return list(dict.fromkeys(
         word for word in re.findall(r"[^\W\d_]+", normalized)
         if len(word) >= 3 and word not in _GENERIC_TERMS
-    }
+    ))
+
+
+def _context_terms(value: str) -> set[str]:
+    return set(_ordered_context_terms(value))
 
 
 def _article_terms(brief: VisualBrief) -> set[str]:
