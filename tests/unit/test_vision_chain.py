@@ -284,3 +284,45 @@ def test_uncertain_subject_is_not_positive_evidence():
         "image_sha256": digest,
     }
     assert compare_visual_observation(receipt, "tren", image_sha256=digest)["status"] == "no_supported_anchor"
+
+
+@pytest.mark.parametrize("format", ["JPEG", "PNG", "WEBP"])
+def test_observation_discards_source_metadata_but_preserves_visible_orientation(tmp_path, format):
+    from PIL import Image, PngImagePlugin
+    from actovisio_framework.engine.vision_chain import observe_image
+
+    marker = "source-only-private-metadata"
+    image = Image.new("RGB", (40, 20), "red")
+    image.paste("blue", (0, 0, 20, 20))
+    exif = Image.Exif()
+    exif[274] = 6
+    exif[270] = marker
+    path = tmp_path / ("source." + format.lower())
+    options = {"exif": exif.tobytes()}
+    if format == "PNG":
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Description", marker)
+        options["pnginfo"] = info
+    elif format == "JPEG":
+        options["comment"] = marker.encode()
+    else:
+        options["xmp"] = marker.encode()
+    image.save(path, format=format, **options)
+    assert marker.encode() in path.read_bytes()
+    captured = []
+
+    def observer(payload, mime, prompt):
+        captured.append(payload)
+        return _visual_receipt(payload)
+
+    receipt = observe_image(str(path), observer=observer)
+    assert receipt["status"] == "observed"
+    assert len(captured) == 1
+    assert marker.encode() not in captured[0]
+    with Image.open(io.BytesIO(captured[0])) as decoded:
+        assert decoded.size == (20, 40)
+        assert not decoded.getexif()
+        assert not any(k in decoded.info for k in ("comment", "exif", "xmp", "icc_profile"))
+        top = decoded.getpixel((10, 5))
+        bottom = decoded.getpixel((10, 35))
+        assert top[2] > top[0] and bottom[0] > bottom[2]
