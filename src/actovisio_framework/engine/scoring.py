@@ -123,7 +123,7 @@ def score_candidate(
     section_evidence = section_context_evidence(candidate, slot, brief)
     section_overlap = len(section_words & kw)
     section_rel = min(section_overlap / max(len(section_words), 1) * 3.0, 3.0) if section_words else 0.0
-    if section_evidence["applicable"]:
+    if section_evidence["applicable"] or slot.get("parent_slot_id"):
         section_rel = section_evidence["positive_score"]
 
     # Technical quality: based on resolution
