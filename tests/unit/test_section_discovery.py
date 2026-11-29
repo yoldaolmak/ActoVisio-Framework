@@ -98,3 +98,48 @@ def test_discovery_failure_is_safe_and_keeps_existing_evidence():
     receipts = plan["runtime"]["section_discovery"]
     assert all(r["state"] == "not_evaluable" and r["error_type"] == "RuntimeError" for r in receipts)
     assert "private credential" not in str(plan)
+
+
+def test_initial_conflicting_ids_are_quarantined_before_discovery():
+    class InitialCollision(_Provider):
+        def search_candidates(self, query, count):
+            self.calls.append((query, count))
+            if len(self.calls) == 1:
+                return [_candidate("duplicate", ["kyoto"]), _candidate("duplicate", ["temple"])]
+            return [_candidate("duplicate", ["kyoto", "temple", "gates"])]
+
+    plan = _plan(InitialCollision())
+    assert plan["candidates_evaluated"] == 0
+    assert plan["provenance_packs"] == []
+    assert plan["runtime"]["section_discovery"][0] == {
+        "state": "initial_conflicts", "conflicting_ids": 1,
+    }
+
+
+def test_actual_local_adapter_discovers_filename_evidence(tmp_path, monkeypatch):
+    from PIL import Image
+
+    for filename, color in (
+        ("kyoto.jpg", "red"), ("temple-gates.jpg", "green"), ("bamboo-groves.jpg", "blue"),
+    ):
+        Image.new("RGB", (1200, 800), color).save(tmp_path / filename)
+    monkeypatch.setenv("PICTOVAP_LOCAL_IMAGE_DIR", str(tmp_path))
+    brief = VisualBrief(
+        article_id="local-discovery", article_title="Kyoto", topic="Kyoto",
+        image_slots=[
+            {"slot_id": "featured", "purpose": "featured_image"},
+            {"slot_id": "temple", "purpose": "inline", "target_heading": "Temple gates"},
+            {"slot_id": "bamboo", "purpose": "inline", "target_heading": "Bamboo groves"},
+        ],
+    )
+    profile = PublisherProfile(
+        profile_id="local", brand_name="Local", image_sources=["local"],
+        editorial_preferences={"section_discovery": True},
+    )
+    plan = build_visual_plan(None, profile, brief=brief, use_real_sources=True)
+    selected = {p["slot_id"]: p["image_id"] for p in plan["provenance_packs"]}
+    assert selected == {
+        "featured": "local-kyoto", "temple": "local-temple-gates", "bamboo": "local-bamboo-groves",
+    }
+    assert len(plan["runtime"]["section_discovery"]) == 2
+    assert validate_visual_plan(plan)["status"] == "passed"
