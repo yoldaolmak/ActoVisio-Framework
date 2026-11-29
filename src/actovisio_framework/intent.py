@@ -135,6 +135,10 @@ def build_visual_intent_graph(
                     "section_context_consistency", "hard",
                     "no competing section evidence without target-specific evidence",
                 ),
+                IntentConstraint(
+                    "section_positive_evidence", "soft",
+                    "positive target-specific heading or excerpt keyword evidence",
+                ),
             ) if section_context_evidence({}, raw_slot, brief)["applicable"] else ()),
         )
         for raw_slot in brief.image_slots
@@ -250,6 +254,12 @@ def build_decision_ledger(
                     not section_evidence["conflict"],
                     0 if section_evidence["conflict"] else 1,
                     "no competing section evidence without target-specific evidence",
+                ))
+                soft_checks.append(_check(
+                    "section_positive_evidence",
+                    bool(section_evidence["target_matches"]),
+                    section_evidence["positive_score"],
+                    "positive target-specific heading or excerpt keyword evidence",
                 ))
             hard_failures = [check["code"] for check in hard_checks if check["status"] == "failed"]
             reason_codes = list(hard_failures)
