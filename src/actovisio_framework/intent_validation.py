@@ -119,6 +119,7 @@ def validate_intent_proof(
     contextual_slots: set[str] = set()
     section_context_slots: set[str] = set()
     positive_section_slots: set[str] = set()
+    dimension_policies: dict[str, tuple[int, int]] = {}
     if graph is not None:
         if graph.get("schema_version") != INTENT_SCHEMA_VERSION:
             errors.append(_issue(
@@ -144,6 +145,17 @@ def validate_intent_proof(
                         ))
                     else:
                         graph_slot_ids.append(slot_id)
+                if "dimension_policy" in slot:
+                    dp = slot.get("dimension_policy")
+                    width = dp.get("width") if isinstance(dp, Mapping) else None
+                    height = dp.get("height") if isinstance(dp, Mapping) else None
+                    if (type(width) is not int or width != 800 or not isinstance(height, int)
+                            or isinstance(height, bool) or height not in range(500, 601)
+                            or ((slot.get("role") == "featured" or slot_id == "featured"
+                                 or slot.get("purpose") == "featured_image") and height != 600)):
+                        errors.append(_issue("intent_dimension_policy_invalid", path, "Invalid slot dimension policy."))
+                    else:
+                        dimension_policies[str(slot_id)] = (800, height)
                 constraints = _list(slot.get("constraints"), f"{path}.constraints", errors)
                 if constraints is not None:
                     for constraint_index, raw_constraint in enumerate(constraints):
@@ -249,6 +261,7 @@ def validate_intent_proof(
             contextual_checks = 0
             section_context_checks = 0
             positive_section_checks = 0
+            dimension_checks = 0
             for constraint_group, constraint_list in (
                 ("hard_constraints", hard_constraints),
                 ("soft_constraints", soft_constraints),
@@ -272,6 +285,25 @@ def validate_intent_proof(
                             f"{constraint_path}.status",
                             "Evaluated constraint status must be passed or failed.",
                         ))
+                    if (constraint.get("code") == "minimum_dimensions"
+                            and constraint_group == "hard_constraints" and (
+                                str(slot_id) in dimension_policies
+                                or constraint.get("requirement") not in {"at least 800x600", None}
+                            )):
+                        dimension_checks += 1
+                        minimum_width, minimum_height = dimension_policies.get(str(slot_id), (800, 600))
+                        ev = entry.get("evidence")
+                        width = ev.get("width") if isinstance(ev, Mapping) else None
+                        height = ev.get("height") if isinstance(ev, Mapping) else None
+                        meets = (isinstance(width, int) and not isinstance(width, bool)
+                                 and isinstance(height, int) and not isinstance(height, bool)
+                                 and width >= minimum_width and height >= minimum_height)
+                        if (constraint.get("observed") != f"{width}x{height}"
+                                or constraint.get("requirement") != f"at least {minimum_width}x{minimum_height}"
+                                or meets != (constraint.get("status") == "passed")
+                                or (not meets and assignment == AssignmentState.ASSIGNED.value)):
+                            errors.append(_issue("intent_dimension_evidence_inconsistent", constraint_path,
+                                                 "Dimension decision must match slot policy and recorded dimensions."))
                     if (
                         constraint.get("code") == "contextual_evidence"
                         and constraint_group == "hard_constraints"
@@ -372,6 +404,9 @@ def validate_intent_proof(
                     f"{path}.soft_constraints",
                     "Declared positive section evidence requires exactly one evaluation.",
                 ))
+            if str(slot_id) in dimension_policies and dimension_checks != 1:
+                errors.append(_issue("intent_dimension_evidence_required", f"{path}.hard_constraints",
+                                     "Declared dimension policy requires exactly one evaluation."))
             if entry_failed:
                 hard_failure_entries += 1
 

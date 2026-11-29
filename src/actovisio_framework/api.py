@@ -117,6 +117,7 @@ def create_wordpress_visual_plan(
         article_id=post_id,
         source_path=f"wordpress://{site}/posts/{post_id}",
         fallback_lang=publisher_profile.language,
+        include_subsections=publisher_profile.include_subsections(),
     )
     plan = build_visual_plan(
         None,

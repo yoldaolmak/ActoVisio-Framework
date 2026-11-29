@@ -28,6 +28,25 @@ machine-readable schema ships with the package at
 | `editorial_preferences` | dict | Style guidance injected into metadata generation |
 | `forbidden_patterns` | list[str] | Visual concepts to reject regardless of score |
 
+## Optional article visual policy
+
+The development checkout supports two opt-in editorial preferences:
+
+```yaml
+editorial_preferences:
+  inline_minimum_height: 500
+  include_subsections: true
+```
+
+- `inline_minimum_height`: integer from 500 to 600 (default 600). Inline
+  candidates still require at least 800 pixels of width; featured images
+  retain the 800 × 600 minimum. Resolution eligibility is not a rights grant
+  or proof of suitability for every layout.
+- `include_subsections`: boolean (default false). Markdown and HTML planning
+  add uniquely named H3 targets under H2 headings, preserve existing H2 slot
+  IDs, and omit ambiguous repeated H3 headings. Plans remain placement
+  proposals, not authorization to modify a CMS.
+
 ## Built-in Default Profile
 
 The built-in default profile is used by the local demo:

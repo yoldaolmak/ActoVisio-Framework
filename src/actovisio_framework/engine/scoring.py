@@ -12,6 +12,7 @@ import unicodedata
 from typing import Any, Mapping
 
 from actovisio_framework.core.primitives import FitScore, VisualBrief, _metadata_text
+from actovisio_framework.core.profile import PublisherProfile, minimum_dimensions
 
 
 # Lexical evidence is deliberately conservative; it does not establish visual identity.
@@ -58,6 +59,11 @@ def section_context_evidence(
     reason to abstain, not proof of the image's real visual identity.
     """
     article_terms = _article_terms(brief)
+    parent_id = slot.get("parent_slot_id")
+    if parent_id:
+        for ancestor in brief.image_slots:
+            if ancestor.get("slot_id") == parent_id:
+                article_terms |= _slot_terms(ancestor)
     keywords = _context_terms(" ".join(candidate.get("keywords", [])))
     target = _slot_terms(slot) - article_terms
     other: set[str] = set()
@@ -95,7 +101,10 @@ def section_context_evidence(
     }
 
 
-def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: VisualBrief) -> FitScore:
+def score_candidate(
+    candidate: dict[str, Any], slot: dict[str, Any], brief: VisualBrief,
+    *, profile: PublisherProfile | None = None,
+) -> FitScore:
     """Score a candidate image against a slot using deterministic rules."""
     slot_id = slot.get("slot_id", "")
     slot_purpose = slot.get("purpose", "")
@@ -114,15 +123,16 @@ def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: Visu
     section_evidence = section_context_evidence(candidate, slot, brief)
     section_overlap = len(section_words & kw)
     section_rel = min(section_overlap / max(len(section_words), 1) * 3.0, 3.0) if section_words else 0.0
-    if section_evidence["applicable"]:
+    if section_evidence["applicable"] or slot.get("parent_slot_id"):
         section_rel = section_evidence["positive_score"]
 
     # Technical quality: based on resolution
     w = candidate.get("width", 0)
     h = candidate.get("height", 0)
+    min_width, min_height = minimum_dimensions(slot, profile)
     if w >= 1200 and h >= 800:
         tech = 3.0
-    elif w >= 800 and h >= 600:
+    elif w >= min_width and h >= min_height:
         tech = 2.0
     else:
         tech = 0.5
@@ -170,7 +180,7 @@ def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: Visu
     if tech < 1.0:
         decision = "rejected"
         reason = f"Resolution too low ({w}x{h})"
-    elif license_conf < 0.5:
+    elif license_conf < 0.5 or lic_norm in {"", "none"}:
         decision = "rejected"
         reason = f"License status unclear ({lic})"
     elif round(contextual, 2) + round(section_rel, 2) <= 0.0:

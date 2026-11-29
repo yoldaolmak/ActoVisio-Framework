@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from html.parser import HTMLParser
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional
 
 import yaml
@@ -116,6 +117,37 @@ class LicenseType(str, Enum):
             return aliases.get(normalized, cls.UNKNOWN)
 
 
+def _append_subsection_slots(
+    slots: list[dict[str, Any]], sections: list[tuple[dict[str, Any], str]],
+) -> None:
+    """Add uniquely addressable H3 jobs, retaining legacy H2 slot IDs."""
+    def key(value: str) -> str:
+        return re.sub(r"\s+", " ", unicodedata.normalize("NFC", value)).strip().casefold()
+
+    headings = [key(str(section["heading"])) for section, _ in sections]
+    parent: dict[str, Any] | None = None
+    h2_index = 0
+    ordered = [slots[0]]
+    for index, (section, excerpt) in enumerate(sections):
+        heading = str(section["heading"])
+        if section["level"] == "h2":
+            parent = slots[h2_index + 1]
+            h2_index += 1
+            ordered.append(parent)
+        elif section["level"] == "h3" and parent is not None and headings.count(key(heading)) == 1:
+            ordered.append({
+                "slot_id": f"subsection_{index}",
+                "purpose": f"inline_after_{heading.lower().replace(' ', '_')}",
+                "preferred_type": "any",
+                "target_heading": heading,
+                "section_excerpt": excerpt.strip(),
+                "parent_slot_id": parent["slot_id"],
+                "parent_heading": parent["target_heading"],
+                "heading_level": "h3",
+            })
+    slots[:] = ordered
+
+
 @dataclass
 class VisualBrief:
     """
@@ -154,7 +186,7 @@ class VisualBrief:
         }
 
     @classmethod
-    def from_markdown(cls, path: str, fallback_lang: str = "en") -> "VisualBrief":
+    def from_markdown(cls, path: str, fallback_lang: str = "en", *, include_subsections: bool = False) -> "VisualBrief":
         """Parse a markdown file and extract a VisualBrief.
 
         This is a deterministic, rule-based parser. It does not use AI.
@@ -227,6 +259,8 @@ class VisualBrief:
                 "section_excerpt": excerpt.strip(),
             })
 
+        if include_subsections:
+            _append_subsection_slots(slots, [(sec, " ".join(sec.get("lines", []))[:200]) for sec in sections])
         for sec in sections:
             sec.pop("lines", None)
 
@@ -263,6 +297,7 @@ class VisualBrief:
         article_id: str | int | None = None,
         source_path: str | None = None,
         fallback_lang: str = "en",
+        include_subsections: bool = False,
     ) -> "VisualBrief":
         """Build a brief from rendered HTML or Gutenberg block content.
 
@@ -311,6 +346,7 @@ class VisualBrief:
 
         sections: list[dict[str, str]] = []
         h2_sections: list[tuple[dict[str, str], str]] = []
+        all_sections: list[tuple[dict[str, Any], str]] = []
         for index, match in enumerate(matches):
             level = match.group("level")
             if level == "1":
@@ -322,6 +358,7 @@ class VisualBrief:
             excerpt = plain_text(content[match.end():next_start])[:200]
             section = {"heading": heading, "level": f"h{level}"}
             sections.append(section)
+            all_sections.append((section, excerpt))
             if level == "2":
                 h2_sections.append((section, excerpt))
 
@@ -339,6 +376,9 @@ class VisualBrief:
                 "target_heading": section["heading"],
                 "section_excerpt": excerpt,
             })
+
+        if include_subsections:
+            _append_subsection_slots(slots, all_sections)
 
         article_text = " ".join([resolved_title, plain_text(content)])
         return cls(

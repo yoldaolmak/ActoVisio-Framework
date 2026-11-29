@@ -94,6 +94,27 @@ def validate_visual_plan(plan: Mapping[str, Any], *, strict: bool = False) -> di
         slot_ids = []
         checks["visual_brief"] = {"status": "failed"}
 
+    subsection_targets: dict[str, str] = {}
+    if brief is not None and isinstance(brief.get("image_slots"), list):
+        slot_map = {
+            item["slot_id"]: item for item in brief["image_slots"]
+            if isinstance(item, Mapping) and isinstance(item.get("slot_id"), str)
+        }
+        for child_id, child in slot_map.items():
+            if child.get("heading_level") != "h3":
+                continue
+            parent_id = child.get("parent_slot_id")
+            parent = slot_map.get(parent_id) if isinstance(parent_id, str) else None
+            heading = child.get("target_heading")
+            if (not isinstance(heading, str) or not heading.strip()
+                    or parent is None or parent_id == child_id or parent_id == "featured"
+                    or parent.get("heading_level") == "h3"
+                    or child.get("parent_heading") != parent.get("target_heading")):
+                errors.append(_issue("invalid_subsection_parent", "$.visual_brief.image_slots",
+                                     "H3 target must reference its actual H2 parent."))
+            elif isinstance(heading, str):
+                subsection_targets[child_id] = heading
+
     scores = root.get("fit_scores")
     scores_ok = isinstance(scores, Mapping)
     if not scores_ok:
@@ -164,6 +185,10 @@ def validate_visual_plan(plan: Mapping[str, Any], *, strict: bool = False) -> di
             slot_id = item_obj.get("slot_id")
             if _non_empty(slot_id, f"$.cms_placement.placements[{index}].slot_id", errors):
                 placement_slots.add(str(slot_id))
+                if (str(slot_id) in subsection_targets
+                        and item_obj.get("target_section") != subsection_targets[str(slot_id)]):
+                    errors.append(_issue("subsection_target_mismatch", f"$.cms_placement.placements[{index}]",
+                                         "H3 placement must match the declared subsection target."))
             _non_empty(item_obj.get("output_path"), f"$.cms_placement.placements[{index}].output_path", errors)
         checks["cms_placement"] = {"status": "passed", "placements": len(placements)}
     else:
