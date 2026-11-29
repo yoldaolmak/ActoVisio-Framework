@@ -135,7 +135,8 @@ def build_visual_intent_graph(
             dimension_policy=minimum_dimensions(raw_slot, profile),
             constraints=constraints + (IntentConstraint(
                 "minimum_dimensions", "hard",
-                f"candidate is at least {minimum_dimensions(raw_slot, profile)[0]}x{minimum_dimensions(raw_slot, profile)[1]} pixels",
+                f"candidate is at least {minimum_dimensions(raw_slot, profile)[0]}x"
+                f"{minimum_dimensions(raw_slot, profile)[1]} pixels",
             ),) + ((
                 IntentConstraint(
                     "section_context_consistency", "hard",
