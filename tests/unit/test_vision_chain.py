@@ -158,58 +158,48 @@ def test_vision_chain_prefers_lm_studio_when_available(tmp_path):
     mock_gemini.assert_not_called()
 
 
-def test_context_independent_local_observation_payload_and_receipt(tmp_path, monkeypatch):
+def _visual_receipt(payload, **overrides):
+    import hashlib
+
+    return {
+        "provider": "test-visual-adapter", "model": "test-model",
+        "receipt_id": "test-receipt", "input_sha256": hashlib.sha256(payload).hexdigest(),
+        "visible_subjects": ["train", "platform"], "uncertain": ["station name"],
+        **overrides,
+    }
+
+
+def test_explicit_observer_receives_only_pixels_and_fixed_prompt(tmp_path):
     import hashlib
     from PIL import Image
     from actovisio_framework.engine import vision_chain
     from actovisio_framework.core.media_quality import compare_visual_observation
 
     path = tmp_path / "misleading-airport.jpg"
-    Image.new("RGB", (1200, 800), "blue").save(path)
-    requests = []
+    Image.new("RGB", (1200, 800), "blue").save(path, comment=b"private article title")
+    captured = []
 
-    class Response:
-        def __init__(self, value):
-            self.value = value
+    def observer(payload, mime, prompt):
+        captured.append((payload, mime, prompt))
+        return _visual_receipt(payload, keywords=["airport"])
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return json.dumps(self.value).encode()
-
-    class Opener:
-        def open(self, request, timeout):
-            requests.append(request)
-            if request.full_url.endswith("/models"):
-                return Response({"data": [{"id": "local-test"}]})
-            return Response({"model": "local-test", "choices": [{"message": {"content": json.dumps({
-                "visible_subjects": ["train", "platform"],
-                "uncertain": ["station name"],
-                "keywords": ["airport"],
-            })}}]})
-
-    monkeypatch.setattr(vision_chain.urllib.request, "build_opener", lambda *_args: Opener())
-    with patch.object(vision_chain, "_analyze_gemini_flash") as remote:
-        receipt = vision_chain.observe_local_image(str(path))
-        remote.assert_not_called()
-    assert receipt["status"] == "observed"
-    assert receipt["model"] == "local-test"
-    assert receipt["image_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
-    assert receipt["visible_subjects"] == ["train", "platform"]
-    assert "airport" not in str(receipt)
-    body = json.loads(requests[1].data)
-    content = body["messages"][1]["content"]
-    assert "airport" not in content[0]["text"]
-    prefix, encoded = content[1]["image_url"]["url"].split(",", 1)
-    assert prefix == "data:image/jpeg;base64"
-    payload = base64.b64decode(encoded)
-    assert hashlib.sha256(payload).hexdigest() == receipt["input_sha256"]
+    with patch.object(vision_chain, "_analyze_lm_studio") as legacy_local, \
+            patch.object(vision_chain, "_analyze_gemini_flash") as legacy_remote:
+        receipt = vision_chain.observe_image(str(path), observer=observer)
+        legacy_local.assert_not_called()
+        legacy_remote.assert_not_called()
+    assert len(captured) == 1
+    payload, mime, prompt = captured[0]
+    assert mime == "image/jpeg"
+    assert "airport" not in prompt and "private article title" not in prompt
+    assert b"private article title" not in payload
     assert max(Image.open(io.BytesIO(payload)).size) == 1024
-    assert all(r.full_url.startswith("http://127.0.0.1:1234/") for r in requests)
+    assert receipt["status"] == "observed"
+    assert receipt["image_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert receipt["input_sha256"] == hashlib.sha256(payload).hexdigest()
+    assert receipt["receipt_id"] == "test-receipt"
+    assert "airport" not in str(receipt)
+    assert receipt["identity_verified"] is False
     match = compare_visual_observation(receipt, "tren", image_sha256=receipt["image_sha256"])
     assert match["status"] == "anchor_match"
     missing = compare_visual_observation(receipt, "airport", image_sha256=receipt["image_sha256"])
@@ -217,44 +207,57 @@ def test_context_independent_local_observation_payload_and_receipt(tmp_path, mon
     assert compare_visual_observation(receipt, "tren", image_sha256="a" * 64)["status"] == "not_evaluable"
 
 
-def test_local_observation_never_falls_back_or_accepts_invalid_input(tmp_path):
+def test_no_implicit_model_or_fallback(tmp_path):
     from PIL import Image
     from actovisio_framework.engine import vision_chain
 
-    invalid = tmp_path / "not-an-image.jpg"
-    invalid.write_text("secret text", encoding="utf-8")
-    valid = tmp_path / "image.png"
-    Image.new("RGB", (20, 20), "white").save(valid)
-    with patch.object(vision_chain, "_analyze_lm_studio", side_effect=RuntimeError("secret")) as local, \
-            patch.object(vision_chain, "_analyze_gemini_flash") as remote:
-        assert vision_chain.observe_local_image(str(invalid))["status"] == "not_evaluable"
-        local.assert_not_called()
-        result = vision_chain.observe_local_image(str(valid))
-        assert result["status"] == "not_evaluable"
-        assert "secret" not in str(result)
-        remote.assert_not_called()
+    path = tmp_path / "image.png"
+    Image.new("RGB", (20, 20), "white").save(path)
+    calls = []
+
+    def unavailable(payload, mime, prompt):
+        calls.append(payload)
+        raise RuntimeError("secret provider detail")
+
+    with patch.object(vision_chain, "_analyze_lm_studio") as legacy_local, \
+            patch.object(vision_chain, "_analyze_gemini_flash") as legacy_remote:
+        missing = vision_chain.observe_image(str(path))
+        assert missing["error_type"] == "visual_observer_not_configured"
+        failed = vision_chain.observe_image(str(path), observer=unavailable)
+        assert failed["status"] == "not_evaluable"
+        assert "secret provider detail" not in str(failed)
+        legacy_local.assert_not_called()
+        legacy_remote.assert_not_called()
+    assert len(calls) == 1
 
 
-def test_uncertainty_is_not_positive_observation():
-    from actovisio_framework.core.media_quality import compare_visual_observation, observation_subjects
+@pytest.mark.parametrize("field,value", [
+    ("input_sha256", "a" * 64), ("model", None), ("provider", ""), ("receipt_id", ""),
+])
+def test_invalid_upstream_observation_is_not_evaluable(tmp_path, field, value):
+    from PIL import Image
+    from actovisio_framework.engine.vision_chain import observe_image
 
-    digest = "a" * 64
-    receipt = {
-        "status": "observed", "source": "lm_studio", "context_independent": True,
-        "image_sha256": digest, "input_sha256": "b" * 64, "model": "local-test",
-        "visible_subjects": ["train"], "uncertain": ["train"],
-    }
-    result = compare_visual_observation(receipt, "tren", image_sha256=digest)
-    assert result["status"] == "no_supported_anchor"
-    assert result["identity_verified"] is False
-    with pytest.raises(ValueError):
-        observation_subjects({"visible_subjects": ["train"], "uncertain": "unknown"})
+    path = tmp_path / "image.png"
+    Image.new("RGB", (20, 20), "white").save(path)
+
+    def observer(payload, mime, prompt):
+        return _visual_receipt(payload, **{field: value})
+
+    result = observe_image(str(path), observer=observer)
+    assert result["status"] == "not_evaluable"
+    assert "visible_subjects" not in result
 
 
-def test_local_observation_transport_rejects_redirect():
-    from actovisio_framework.engine.vision_chain import _NoLocalRedirect
+def test_invalid_file_never_reaches_observer(tmp_path):
+    from unittest.mock import Mock
+    from actovisio_framework.engine.vision_chain import observe_image
 
-    assert _NoLocalRedirect().redirect_request(None, None, 302, "", {}, "https://example.test") is None
+    path = tmp_path / "not-an-image.jpg"
+    path.write_text("private data")
+    observer = Mock()
+    assert observe_image(str(path), observer=observer)["status"] == "not_evaluable"
+    observer.assert_not_called()
 
 
 @pytest.mark.parametrize("phrase", ["no train", "possibly a train", "platform without train", "not a train"])
@@ -263,55 +266,21 @@ def test_nonaffirmative_subject_is_not_positive_evidence(phrase):
 
     digest = "a" * 64
     receipt = {
-        "status": "observed", "source": "lm_studio", "context_independent": True,
-        "image_sha256": digest, "input_sha256": "b" * 64, "model": "local-test",
-        "visible_subjects": [phrase], "uncertain": [],
+        **_visual_receipt(b"test", visible_subjects=[phrase], uncertain=[]),
+        "status": "observed", "source": "test-visual-adapter", "context_independent": True,
+        "image_sha256": digest,
     }
     assert observation_subjects(receipt) == ([], [phrase])
     assert compare_visual_observation(receipt, "tren", image_sha256=digest)["status"] == "no_supported_anchor"
 
 
-@pytest.mark.parametrize("field", ["input_sha256", "model"])
-def test_incomplete_observation_receipt_is_not_evaluable(field):
+def test_uncertain_subject_is_not_positive_evidence():
     from actovisio_framework.core.media_quality import compare_visual_observation
 
     digest = "a" * 64
     receipt = {
-        "status": "observed", "source": "lm_studio", "context_independent": True,
-        "image_sha256": digest, "input_sha256": "b" * 64, "model": "local-test",
-        "visible_subjects": ["train"], "uncertain": [],
+        **_visual_receipt(b"test", visible_subjects=["train"], uncertain=["train"]),
+        "status": "observed", "source": "test-visual-adapter", "context_independent": True,
+        "image_sha256": digest,
     }
-    del receipt[field]
-    assert compare_visual_observation(receipt, "tren", image_sha256=digest)["status"] == "not_evaluable"
-
-
-def test_local_observation_rejects_mismatched_model_response(tmp_path, monkeypatch):
-    from PIL import Image
-    from actovisio_framework.engine import vision_chain
-
-    path = tmp_path / "image.png"
-    Image.new("RGB", (20, 20), "white").save(path)
-
-    class Response:
-        def __init__(self, value):
-            self.value = value
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return json.dumps(self.value).encode()
-
-    class Opener:
-        def open(self, request, timeout):
-            if request.full_url.endswith("/models"):
-                return Response({"data": [{"id": "expected-model"}]})
-            return Response({"model": "different-model", "choices": [{"message": {
-                "content": '{"visible_subjects":["train"],"uncertain":[]}',
-            }}]})
-
-    monkeypatch.setattr(vision_chain.urllib.request, "build_opener", lambda *_args: Opener())
-    assert vision_chain.observe_local_image(str(path))["status"] == "not_evaluable"
+    assert compare_visual_observation(receipt, "tren", image_sha256=digest)["status"] == "no_supported_anchor"
