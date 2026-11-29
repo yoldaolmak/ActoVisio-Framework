@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from actovisio_framework.core.primitives import FitScore, VisualBrief
-from actovisio_framework.core.profile import PublisherProfile
+from actovisio_framework.core.profile import PublisherProfile, minimum_dimensions
 from actovisio_framework.engine.scoring import section_context_evidence
 
 if TYPE_CHECKING:
@@ -47,6 +47,7 @@ class VisualIntentSlot:
     purpose: str
     query_terms: tuple[str, ...]
     constraints: tuple[IntentConstraint, ...]
+    dimension_policy: tuple[int, int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -56,6 +57,8 @@ class VisualIntentSlot:
             "purpose": self.purpose,
             "query_terms": list(self.query_terms),
             "constraints": [constraint.to_dict() for constraint in self.constraints],
+            **({"dimension_policy": {"width": self.dimension_policy[0], "height": self.dimension_policy[1]}}
+               if self.dimension_policy is not None else {}),
         }
 
 
@@ -108,7 +111,6 @@ def build_visual_intent_graph(
     constraints = (
         IntentConstraint("license_declared", "hard", "candidate declares a usable license"),
         IntentConstraint("source_reference", "hard", "candidate exposes a local path or source URL"),
-        IntentConstraint("minimum_dimensions", "hard", "candidate is at least 800x600 pixels"),
         IntentConstraint("contextual_evidence", "hard", "candidate has nonzero contextual or section relevance"),
         IntentConstraint("semantic_alignment", "soft", "candidate keywords align with the slot context"),
         IntentConstraint("technical_headroom", "soft", "candidate meets the preferred 1200x800 dimensions"),
@@ -130,7 +132,11 @@ def build_visual_intent_graph(
                 str(raw_slot.get("target_heading", "")),
                 str(raw_slot.get("section_excerpt", "")),
             ),
-            constraints=constraints + ((
+            dimension_policy=minimum_dimensions(raw_slot, profile),
+            constraints=constraints + (IntentConstraint(
+                "minimum_dimensions", "hard",
+                f"candidate is at least {minimum_dimensions(raw_slot, profile)[0]}x{minimum_dimensions(raw_slot, profile)[1]} pixels",
+            ),) + ((
                 IntentConstraint(
                     "section_context_consistency", "hard",
                     "no competing section evidence without target-specific evidence",
@@ -187,9 +193,11 @@ def build_decision_ledger(
     """Create one reasoned ledger entry for every candidate-slot evaluation."""
     candidate_map = {str(candidate.get("id")): candidate for candidate in candidates}
     ledger: list[dict[str, Any]] = []
+    dimensions = {slot.slot_id: slot.dimension_policy or (800, 600) for slot in graph.slots}
     for raw_slot, scores in scored_slots:
         slot_id = str(raw_slot.get("slot_id", ""))
         assigned = assignments.get(slot_id)
+        min_width, min_height = dimensions.get(slot_id, (800, 600))
         for score in scores:
             candidate = candidate_map.get(score.candidate_id, {})
             license_value = str(candidate.get("license") or "").strip().lower()
@@ -216,9 +224,9 @@ def build_decision_ledger(
                 ),
                 _check(
                     "minimum_dimensions",
-                    isinstance(width, int) and isinstance(height, int) and width >= 800 and height >= 600,
+                    isinstance(width, int) and isinstance(height, int) and width >= min_width and height >= min_height,
                     f"{width}x{height}",
-                    "at least 800x600",
+                    f"at least {min_width}x{min_height}",
                 ),
             ]
             soft_checks = [
