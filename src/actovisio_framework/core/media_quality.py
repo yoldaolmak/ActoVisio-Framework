@@ -136,7 +136,16 @@ def observation_subjects(result: Mapping[str, Any]) -> tuple[list[str], list[str
         if not all(isinstance(item, str) and 0 < len(item.strip()) <= 120 for item in value):
             raise ValueError("invalid observation phrase")
         groups.append(list(dict.fromkeys(item.strip() for item in value)))
-    return groups[0], groups[1]
+    # A model can violate the affirmative noun-phrase contract. Keep explicit
+    # negation and hedging out of positive anchors, including mixed phrases.
+    nonaffirmative = re.compile(
+        r"\b(?:no|not|never|without|absent|missing|unseen|maybe|possibly|possible|"
+        r"probably|uncertain|unclear|unknown|unidentified|cannot|can't|could|might|"
+        r"appears?|seems?|suspected|imagined|hypothetical)\b|\blooks? like\b", re.I,
+    )
+    visible = [item for item in groups[0] if not nonaffirmative.search(item)]
+    uncertain = groups[1] + [item for item in groups[0] if nonaffirmative.search(item)]
+    return visible, list(dict.fromkeys(uncertain))
 
 
 def compare_visual_observation(
@@ -153,7 +162,12 @@ def compare_visual_observation(
         observation.get("status") != "observed"
         or observation.get("source") != "lm_studio"
         or observation.get("context_independent") is not True
+        or not isinstance(image_sha256, str)
         or not re.fullmatch(r"[a-f0-9]{64}", image_sha256)
+        or not isinstance(observation.get("input_sha256"), str)
+        or not re.fullmatch(r"[a-f0-9]{64}", observation["input_sha256"])
+        or not isinstance(observation.get("model"), str)
+        or not observation["model"].strip()
         or observation.get("image_sha256") != image_sha256
     ):
         return receipt
