@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from actovisio_framework.core.primitives import FitScore, VisualBrief
 from actovisio_framework.core.profile import PublisherProfile
+from actovisio_framework.engine.scoring import section_context_evidence
 
 if TYPE_CHECKING:
     from actovisio_framework.core.selection import SelectionPolicy
@@ -129,7 +130,12 @@ def build_visual_intent_graph(
                 str(raw_slot.get("target_heading", "")),
                 str(raw_slot.get("section_excerpt", "")),
             ),
-            constraints=constraints,
+            constraints=constraints + ((
+                IntentConstraint(
+                    "section_context_consistency", "hard",
+                    "no competing section evidence without target-specific evidence",
+                ),
+            ) if section_context_evidence({}, raw_slot, brief)["applicable"] else ()),
         )
         for raw_slot in brief.image_slots
     )
@@ -171,6 +177,8 @@ def build_decision_ledger(
     candidates: Iterable[Mapping[str, Any]],
     scored_slots: Iterable[tuple[Mapping[str, Any], Iterable[FitScore]]],
     assignments: Mapping[str, FitScore],
+    *,
+    brief: VisualBrief | None = None,
 ) -> list[dict[str, Any]]:
     """Create one reasoned ledger entry for every candidate-slot evaluation."""
     candidate_map = {str(candidate.get("id")): candidate for candidate in candidates}
@@ -235,6 +243,14 @@ def build_decision_ledger(
                     "duplication risk <= 0",
                 ),
             ]
+            section_evidence = section_context_evidence(candidate, raw_slot, brief) if brief is not None else None
+            if section_evidence is not None and section_evidence["applicable"]:
+                hard_checks.append(_check(
+                    "section_context_consistency",
+                    not section_evidence["conflict"],
+                    0 if section_evidence["conflict"] else 1,
+                    "no competing section evidence without target-specific evidence",
+                ))
             hard_failures = [check["code"] for check in hard_checks if check["status"] == "failed"]
             reason_codes = list(hard_failures)
             is_assigned = assigned is not None and assigned.candidate_id == score.candidate_id
@@ -253,7 +269,10 @@ def build_decision_ledger(
                 "human_reason": score.human_reason,
                 "hard_constraints": hard_checks,
                 "soft_constraints": soft_checks,
-                "evidence": _candidate_evidence(candidate, score),
+                "evidence": {
+                    **_candidate_evidence(candidate, score),
+                    **({"section_context": section_evidence} if section_evidence is not None else {}),
+                },
             })
     return ledger
 
@@ -268,7 +287,7 @@ def compile_intent_proof(
 ) -> dict[str, Any]:
     """Compile the graph and decision ledger into a proof-carrying plan block."""
     graph = build_visual_intent_graph(brief, profile, selection_policy=selection_policy)
-    ledger = build_decision_ledger(graph, candidates, scored_slots, assignments)
+    ledger = build_decision_ledger(graph, candidates, scored_slots, assignments, brief=brief)
     selected = sum(entry["assignment"] == "assigned" for entry in ledger)
     hard_failures = sum(
         any(check["status"] == "failed" for check in entry["hard_constraints"])
