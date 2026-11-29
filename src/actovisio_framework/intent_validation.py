@@ -151,7 +151,8 @@ def validate_intent_proof(
                     height = dp.get("height") if isinstance(dp, Mapping) else None
                     if (type(width) is not int or width != 800 or not isinstance(height, int)
                             or isinstance(height, bool) or height not in range(500, 601)
-                            or (slot.get("role") == "featured" and height != 600)):
+                            or ((slot.get("role") == "featured" or slot_id == "featured"
+                                 or slot.get("purpose") == "featured_image") and height != 600)):
                         errors.append(_issue("intent_dimension_policy_invalid", path, "Invalid slot dimension policy."))
                     else:
                         dimension_policies[str(slot_id)] = (800, height)
@@ -285,9 +286,12 @@ def validate_intent_proof(
                             "Evaluated constraint status must be passed or failed.",
                         ))
                     if (constraint.get("code") == "minimum_dimensions"
-                            and constraint_group == "hard_constraints" and str(slot_id) in dimension_policies):
+                            and constraint_group == "hard_constraints" and (
+                                str(slot_id) in dimension_policies
+                                or constraint.get("requirement") not in {"at least 800x600", None}
+                            )):
                         dimension_checks += 1
-                        minimum_width, minimum_height = dimension_policies[str(slot_id)]
+                        minimum_width, minimum_height = dimension_policies.get(str(slot_id), (800, 600))
                         ev = entry.get("evidence")
                         width = ev.get("width") if isinstance(ev, Mapping) else None
                         height = ev.get("height") if isinstance(ev, Mapping) else None
