@@ -9,6 +9,7 @@ pipeline.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import AbstractSet, Any, Mapping
@@ -133,6 +134,55 @@ def _selected_similarity_pairs(
     return tuple(pairs)
 
 
+def _reserve_positive_assignments(
+    eligible: Mapping[str, list[Any]],
+    priority: Mapping[str, AbstractSet[str]],
+) -> dict[str, Any]:
+    """Find maximum positive-evidence coverage by augmenting existing matches.
+
+    Only already eligible edges participate. Each search visits a candidate
+    and a slot at most once; no exponential enumeration or recursion is used.
+    Score ordering makes the result deterministic, but the secondary score
+    and diversity objective is not globally optimized in this large-pool path.
+    """
+    edges: dict[str, dict[str, Any]] = {
+        slot_id: {
+            score.candidate_id: score for score in scores
+            if score.candidate_id in priority.get(slot_id, frozenset())
+        }
+        for slot_id, scores in eligible.items()
+    }
+    reserved: dict[str, Any] = {}
+    owner: dict[str, str] = {}
+    for root in sorted(edges, key=lambda slot_id: (len(edges[slot_id]), slot_id)):
+        if not edges[root]:
+            continue
+        queue = deque([root])
+        visited = {root}
+        parent: dict[str, str] = {}
+        free: str | None = None
+        while queue and free is None:
+            slot_id = queue.popleft()
+            for candidate_id in edges[slot_id]:
+                if candidate_id in parent:
+                    continue
+                parent[candidate_id] = slot_id
+                occupied_by = owner.get(candidate_id)
+                if occupied_by is None:
+                    free = candidate_id
+                    break
+                if occupied_by not in visited:
+                    visited.add(occupied_by)
+                    queue.append(occupied_by)
+        while free is not None:
+            slot_id = parent[free]
+            previous = reserved.get(slot_id)
+            reserved[slot_id] = edges[slot_id][free]
+            owner[free] = slot_id
+            free = previous.candidate_id if previous is not None else None
+    return reserved
+
+
 def select_assignments(
     scores_by_slot: Mapping[str, list[Any]],
     *,
@@ -147,7 +197,8 @@ def select_assignments(
     scarcity-first fallback, keeping runtime bounded for unusually large
     external providers without adding a dependency. When section_priority is
     supplied, the exact solver first maximizes positive-evidence placements;
-    the larger-pool fallback visits positive-evidence slots first.
+    the larger-pool fallback finds maximum positive-evidence coverage by
+    augmenting matches, then fills remaining slots heuristically.
     """
     policy = policy or SelectionPolicy()
     fingerprints = candidate_fingerprints or {}
@@ -208,7 +259,8 @@ def select_assignments(
     else:
         # External providers may return very large candidate sets.  Preserve
         # bounded runtime while still prioritising constrained editorial slots.
-        used: set[str] = set()
+        assignments = _reserve_positive_assignments(eligible, priority)
+        used: set[str] = {score.candidate_id for score in assignments.values()}
         for slot_id, scores in sorted(
             eligible.items(),
             key=lambda item: (
@@ -218,6 +270,8 @@ def select_assignments(
                 item[0],
             ),
         ):
+            if slot_id in assignments:
+                continue
             selected = max(
                 (
                     score for score in scores
