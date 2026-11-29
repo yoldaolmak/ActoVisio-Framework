@@ -49,6 +49,11 @@ def test_competing_section_rejected_even_with_article_match_and_high_quality():
     assert "section_context_consistency" in entry["reason_codes"]
     assert validate_intent_proof(proof)["status"] == "passed"
     check = next(c for c in entry["hard_constraints"] if c["code"] == "section_context_consistency")
+    check["status"] = "passed"
+    check["observed"] = 1
+    proof["summary"]["hard_constraint_failures"] -= 1
+    assert any(e["code"] == "intent_section_context_inconsistent"
+               for e in validate_intent_proof(proof)["errors"])
     entry["hard_constraints"].remove(check)
     assert any(e["code"] == "intent_section_context_required" for e in validate_intent_proof(proof)["errors"])
 
