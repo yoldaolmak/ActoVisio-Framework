@@ -160,7 +160,10 @@ def compare_visual_observation(
     receipt: dict[str, Any] = {"status": "not_evaluable", "shared_anchors": [], "identity_verified": False}
     if (
         observation.get("status") != "observed"
-        or observation.get("source") != "lm_studio"
+        or not isinstance(observation.get("source"), str)
+        or not observation["source"].strip()
+        or not isinstance(observation.get("receipt_id"), str)
+        or not observation["receipt_id"].strip()
         or observation.get("context_independent") is not True
         or not isinstance(image_sha256, str)
         or not re.fullmatch(r"[a-f0-9]{64}", image_sha256)
