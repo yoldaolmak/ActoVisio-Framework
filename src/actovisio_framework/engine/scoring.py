@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any
+from typing import Any, Mapping
 
 from actovisio_framework.core.primitives import FitScore, VisualBrief, _metadata_text
 
@@ -32,6 +32,50 @@ def _context_terms(value: str) -> set[str]:
     }
 
 
+def _article_terms(brief: VisualBrief) -> set[str]:
+    metadata_context = _metadata_text(
+        brief.frontmatter,
+        "keywords", "tags", "categories", "category", "audience", "location",
+    )
+    return _context_terms(brief.topic + " " + brief.article_title + " " + metadata_context)
+
+
+def _slot_terms(slot: Mapping[str, Any]) -> set[str]:
+    return _context_terms(f"{slot.get('target_heading', '')} {slot.get('section_excerpt', '')}")
+
+
+def _is_featured(slot: Mapping[str, Any]) -> bool:
+    return slot.get("slot_id") == "featured" or slot.get("purpose") == "featured_image"
+
+
+def section_context_evidence(
+    candidate: Mapping[str, Any], slot: Mapping[str, Any], brief: VisualBrief,
+) -> dict[str, Any]:
+    """Distinguish target-specific and competing-section lexical evidence.
+
+    Shared article terms cannot demonstrate that an image belongs to a
+    particular section. A match to a competing section alone is an explicit
+    reason to abstain, not proof of the image's real visual identity.
+    """
+    article_terms = _article_terms(brief)
+    keywords = _context_terms(" ".join(candidate.get("keywords", [])))
+    target = _slot_terms(slot) - article_terms
+    other: set[str] = set()
+    for sibling in brief.image_slots:
+        if sibling.get("slot_id") != slot.get("slot_id") and not _is_featured(sibling):
+            other.update(_slot_terms(sibling) - article_terms)
+    target_matches = sorted(keywords & (target - other))
+    competing_matches = sorted(keywords & (other - target))
+    applicable = not _is_featured(slot) and bool(target - other)
+    return {
+        "applicable": applicable,
+        "article_matches": sorted(keywords & article_terms),
+        "target_matches": target_matches,
+        "competing_matches": competing_matches,
+        "conflict": applicable and bool(competing_matches) and not target_matches,
+    }
+
+
 def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: VisualBrief) -> FitScore:
     """Score a candidate image against a slot using deterministic rules."""
     slot_id = slot.get("slot_id", "")
@@ -39,11 +83,7 @@ def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: Visu
     target_heading = slot.get("target_heading", "")
 
     # Contextual relevance: keyword overlap with article context and metadata
-    metadata_context = _metadata_text(
-        brief.frontmatter,
-        "keywords", "tags", "categories", "category", "audience", "location",
-    )
-    topic_words = _context_terms(brief.topic + " " + brief.article_title + " " + metadata_context)
+    topic_words = _article_terms(brief)
     kw = _context_terms(" ".join(candidate.get("keywords", [])))
     overlap = len(topic_words & kw)
     contextual = min(overlap / max(len(topic_words), 1) * 5.0, 5.0)
@@ -52,6 +92,7 @@ def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: Visu
     section_excerpt = slot.get("section_excerpt", "")
     section_text = f"{target_heading} {section_excerpt}".strip()
     section_words = _context_terms(section_text)
+    section_evidence = section_context_evidence(candidate, slot, brief)
     section_overlap = len(section_words & kw)
     section_rel = min(section_overlap / max(len(section_words), 1) * 3.0, 3.0) if section_words else 0.0
 
@@ -114,9 +155,17 @@ def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: Visu
     elif round(contextual, 2) + round(section_rel, 2) <= 0.0:
         decision = "rejected"
         reason = "No meaningful contextual keyword evidence; leave slot unfilled or review another source"
+    elif section_evidence["conflict"]:
+        decision = "rejected"
+        reason = "Competing section evidence without target-specific evidence"
     elif final >= 8.0:
         decision = "selected"
         reason = f"Strong fit: contextual={contextual:.1f}, quality={tech:.1f}, license={license_conf:.1f}"
+        if section_evidence["applicable"]:
+            if section_evidence["target_matches"]:
+                reason += "; target-specific keyword evidence"
+            else:
+                reason += "; article-level fit only, section-specific evidence not established"
     else:
         decision = "needs_review"
         reason = f"Moderate fit (score={final:.1f}), manual review recommended"
