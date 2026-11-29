@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Mapping
 
 from actovisio_framework.utils.config import env_str, load_project_env
 from actovisio_framework.vision_templates import PIXEL_OBSERVATION, TRAVEL_BLOG
@@ -94,13 +94,6 @@ def _vision_prompt(
     return active_template.build_prompt(location_hint, post_context)
 
 
-class _NoLocalRedirect(urllib.request.HTTPRedirectHandler):
-    """Do not let a loopback observation send pixels to a redirected host."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 # ── 1. LM Studio (local, no API key) ─────────────────────────────────────────
 
 def _analyze_lm_studio(
@@ -108,23 +101,13 @@ def _analyze_lm_studio(
     location_hint: str,
     post_context: Dict,
     template=None,
-    *,
-    observation_payload: tuple[str, str] | None = None,
 ) -> Dict[str, Any]:
     url_models = "http://localhost:1234/v1/models"
     url_chat = "http://localhost:1234/v1/chat/completions"
-    open_url = urllib.request.urlopen
-    if observation_payload is not None:
-        # Use a numeric loopback endpoint; do not depend on hostname resolution.
-        url_models = "http://127.0.0.1:1234/v1/models"
-        url_chat = "http://127.0.0.1:1234/v1/chat/completions"
-        open_url = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), _NoLocalRedirect(),
-        ).open
 
     try:
         req_models = urllib.request.Request(url_models)
-        with open_url(req_models, timeout=2) as resp:
+        with urllib.request.urlopen(req_models, timeout=2) as resp:
             models_data = json.loads(resp.read().decode("utf-8"))
             models = models_data.get("data", [])
             if not models:
@@ -133,7 +116,7 @@ def _analyze_lm_studio(
     except Exception as e:
         raise RuntimeError(f"LM Studio is not running or unreachable: {e}")
 
-    b64_data, b64_mime = observation_payload or _image_b64(image_path, max_side=1024)
+    b64_data, b64_mime = _image_b64(image_path, max_side=1024)
     prompt = _vision_prompt(image_path, location_hint, post_context, template)
 
     # The target output language is already specified inside `prompt` itself
@@ -171,7 +154,7 @@ def _analyze_lm_studio(
     )
 
     try:
-        with open_url(req, timeout=180) as resp:
+        with urllib.request.urlopen(req, timeout=180) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8")
@@ -186,12 +169,7 @@ def _analyze_lm_studio(
     if not output:
         raise RuntimeError("LM Studio returned an empty response")
 
-    result = _parse_json_from_text(output)
-    if observation_payload is not None:
-        if data.get("model") != model_id:
-            raise RuntimeError("local observation model response identity mismatch")
-        result["local_model"] = model_id
-    return result
+    return _parse_json_from_text(output)
 
 
 # ── 2. Gemini Flash REST API ──────────────────────────────────────────────────
@@ -331,21 +309,33 @@ def analyze_image_vision_chain(
     )
 
 
-def observe_local_image(image_path: str) -> Dict[str, Any]:
-    """Observe explicitly supplied local image bytes, without article context.
+def observe_image(
+    image_path: str,
+    *,
+    observer: Callable[[bytes, str, str], Mapping[str, Any]] | None = None,
+) -> Dict[str, Any]:
+    """Observe a local image through an explicitly supplied authorized visual model.
 
-    The original and transmitted image digests bind the observation to a
-    concrete snapshot. Model statements remain unverified observations,
-    not proof of subject identity, rights or suitability for publication.
-    No remote fallback, arbitrary URL, CMS action, or automatic planning call.
+    The caller owns provider admission and transport. This function invokes
+    the supplied observer at most once with sanitized JPEG bytes, MIME type,
+    and a fixed pixel-only prompt. It never chooses a provider, loads an
+    inference credential, or invokes the legacy metadata chain as fallback.
+
+    The observer must return its actual inference receipt: provider, model,
+    receipt_id, input_sha256, visible_subjects and uncertain. The digest must
+    describe the transmitted image, not a text prompt or a URL. The Framework
+    checks consistency, not authenticity of the caller's upstream receipt.
     """
     from PIL import Image, ImageOps
     from actovisio_framework.core.media_quality import observation_subjects
 
     receipt: Dict[str, Any] = {
-        "status": "not_evaluable", "source": "lm_studio",
-        "context_independent": True, "identity_verified": False,
+        "status": "not_evaluable", "context_independent": True,
+        "identity_verified": False,
     }
+    if observer is None:
+        receipt["error_type"] = "visual_observer_not_configured"
+        return receipt
     try:
         path = Path(image_path)
         if not path.is_file():
@@ -362,25 +352,27 @@ def observe_local_image(image_path: str) -> Dict[str, Any]:
                 raise ValueError("animated images are not supported")
             rendered = ImageOps.exif_transpose(image).convert("RGB")
             rendered.thumbnail((VISION_MAX_IMAGE_SIDE, VISION_MAX_IMAGE_SIDE))
-            # Fresh encoding removes original filenames and embedded metadata.
             buffer = io.BytesIO()
             rendered.save(buffer, format="JPEG", quality=85)
         payload = buffer.getvalue()
         receipt["input_sha256"] = hashlib.sha256(payload).hexdigest()
-        result = _analyze_lm_studio(
-            "", "", {}, template=PIXEL_OBSERVATION,
-            observation_payload=(base64.b64encode(payload).decode("ascii"), "image/jpeg"),
-        )
+        result = observer(payload, "image/jpeg", PIXEL_OBSERVATION.build_prompt("", {}))
+        if not isinstance(result, Mapping):
+            raise ValueError("missing observation receipt")
+        if result.get("input_sha256") != receipt["input_sha256"]:
+            raise ValueError("observation input digest mismatch")
+        for field in ("provider", "model", "receipt_id"):
+            value = result.get(field)
+            if not isinstance(value, str) or not value.strip() or len(value) > 256:
+                raise ValueError("incomplete model receipt")
         subjects, uncertain = observation_subjects(result)
-        model = result.get("local_model")
-        if not isinstance(model, str) or not model.strip():
-            raise ValueError("missing local model identity")
         receipt.update({
-            "status": "observed", "model": model,
+            "status": "observed",
+            "source": result["provider"], "model": result["model"],
+            "receipt_id": result["receipt_id"],
             "visible_subjects": subjects, "uncertain": uncertain,
         })
     except Exception as exc:
-        # Provider exceptions can contain paths, credentials or raw output.
         receipt["error_type"] = type(exc).__name__
     return receipt
 
@@ -395,4 +387,4 @@ def has_any_vision_source() -> bool:
     return bool(env_str("GEMINI_API_KEY", ""))
 
 
-__all__ = ["analyze_image_vision_chain", "has_any_vision_source", "observe_local_image"]
+__all__ = ["analyze_image_vision_chain", "has_any_vision_source", "observe_image"]
