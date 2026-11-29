@@ -17,6 +17,8 @@ metadata and should know if that failed.
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
 import re
 import time
@@ -26,7 +28,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from actovisio_framework.utils.config import env_str, load_project_env
-from actovisio_framework.vision_templates import TRAVEL_BLOG
+from actovisio_framework.vision_templates import PIXEL_OBSERVATION, TRAVEL_BLOG
 
 load_project_env()
 
@@ -92,6 +94,13 @@ def _vision_prompt(
     return active_template.build_prompt(location_hint, post_context)
 
 
+class _NoLocalRedirect(urllib.request.HTTPRedirectHandler):
+    """Do not let a loopback observation send pixels to a redirected host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 # ── 1. LM Studio (local, no API key) ─────────────────────────────────────────
 
 def _analyze_lm_studio(
@@ -99,13 +108,21 @@ def _analyze_lm_studio(
     location_hint: str,
     post_context: Dict,
     template=None,
+    *,
+    observation_payload: tuple[str, str] | None = None,
 ) -> Dict[str, Any]:
     url_models = "http://localhost:1234/v1/models"
     url_chat = "http://localhost:1234/v1/chat/completions"
+    open_url = urllib.request.urlopen
+    if observation_payload is not None:
+        # Only the explicit local observation path uses this strict transport.
+        open_url = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), _NoLocalRedirect(),
+        ).open
 
     try:
         req_models = urllib.request.Request(url_models)
-        with urllib.request.urlopen(req_models, timeout=2) as resp:
+        with open_url(req_models, timeout=2) as resp:
             models_data = json.loads(resp.read().decode("utf-8"))
             models = models_data.get("data", [])
             if not models:
@@ -114,7 +131,7 @@ def _analyze_lm_studio(
     except Exception as e:
         raise RuntimeError(f"LM Studio is not running or unreachable: {e}")
 
-    b64_mime, b64_data = _image_b64(image_path, max_side=1024)
+    b64_data, b64_mime = observation_payload or _image_b64(image_path, max_side=1024)
     prompt = _vision_prompt(image_path, location_hint, post_context, template)
 
     # The target output language is already specified inside `prompt` itself
@@ -152,7 +169,7 @@ def _analyze_lm_studio(
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        with open_url(req, timeout=180) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8")
@@ -167,7 +184,10 @@ def _analyze_lm_studio(
     if not output:
         raise RuntimeError("LM Studio returned an empty response")
 
-    return _parse_json_from_text(output)
+    result = _parse_json_from_text(output)
+    if observation_payload is not None:
+        result["local_model"] = model_id
+    return result
 
 
 # ── 2. Gemini Flash REST API ──────────────────────────────────────────────────
@@ -307,6 +327,60 @@ def analyze_image_vision_chain(
     )
 
 
+def observe_local_image(image_path: str) -> Dict[str, Any]:
+    """Observe explicitly supplied local image bytes, without article context.
+
+    The original and transmitted image digests bind the observation to a
+    concrete snapshot. Model statements remain unverified observations,
+    not proof of subject identity, rights or suitability for publication.
+    No remote fallback, arbitrary URL, CMS action, or automatic planning call.
+    """
+    from PIL import Image, ImageOps
+    from actovisio_framework.core.media_quality import observation_subjects
+
+    receipt: Dict[str, Any] = {
+        "status": "not_evaluable", "source": "lm_studio",
+        "context_independent": True, "identity_verified": False,
+    }
+    try:
+        path = Path(image_path)
+        if not path.is_file():
+            raise ValueError("local regular file required")
+        with path.open("rb") as stream:
+            data = stream.read(20 * 1024 * 1024 + 1)
+        if not data or len(data) > 20 * 1024 * 1024:
+            raise ValueError("image byte limit exceeded")
+        receipt["image_sha256"] = hashlib.sha256(data).hexdigest()
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 40_000_000:
+                raise ValueError("unsupported image format or pixel limit")
+            if getattr(image, "n_frames", 1) != 1:
+                raise ValueError("animated images are not supported")
+            rendered = ImageOps.exif_transpose(image).convert("RGB")
+            rendered.thumbnail((VISION_MAX_IMAGE_SIDE, VISION_MAX_IMAGE_SIDE))
+            # Fresh encoding removes original filenames and embedded metadata.
+            buffer = io.BytesIO()
+            rendered.save(buffer, format="JPEG", quality=85)
+        payload = buffer.getvalue()
+        receipt["input_sha256"] = hashlib.sha256(payload).hexdigest()
+        result = _analyze_lm_studio(
+            "", "", {}, template=PIXEL_OBSERVATION,
+            observation_payload=(base64.b64encode(payload).decode("ascii"), "image/jpeg"),
+        )
+        subjects, uncertain = observation_subjects(result)
+        model = result.get("local_model")
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("missing local model identity")
+        receipt.update({
+            "status": "observed", "model": model,
+            "visible_subjects": subjects, "uncertain": uncertain,
+        })
+    except Exception as exc:
+        # Provider exceptions can contain paths, credentials or raw output.
+        receipt["error_type"] = type(exc).__name__
+    return receipt
+
+
 def has_any_vision_source() -> bool:
     """Is at least one vision provider available right now?"""
     try:
@@ -317,4 +391,4 @@ def has_any_vision_source() -> bool:
     return bool(env_str("GEMINI_API_KEY", ""))
 
 
-__all__ = ["analyze_image_vision_chain", "has_any_vision_source"]
+__all__ = ["analyze_image_vision_chain", "has_any_vision_source", "observe_local_image"]
