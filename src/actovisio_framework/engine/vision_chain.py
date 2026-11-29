@@ -115,7 +115,9 @@ def _analyze_lm_studio(
     url_chat = "http://localhost:1234/v1/chat/completions"
     open_url = urllib.request.urlopen
     if observation_payload is not None:
-        # Only the explicit local observation path uses this strict transport.
+        # Use a numeric loopback endpoint; do not depend on hostname resolution.
+        url_models = "http://127.0.0.1:1234/v1/models"
+        url_chat = "http://127.0.0.1:1234/v1/chat/completions"
         open_url = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), _NoLocalRedirect(),
         ).open
@@ -186,6 +188,8 @@ def _analyze_lm_studio(
 
     result = _parse_json_from_text(output)
     if observation_payload is not None:
+        if data.get("model") != model_id:
+            raise RuntimeError("local observation model response identity mismatch")
         result["local_model"] = model_id
     return result
 
