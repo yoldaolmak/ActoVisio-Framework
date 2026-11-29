@@ -260,10 +260,24 @@ def validate_intent_proof(
                     ):
                         section_context_checks += 1
                         observed = constraint.get("observed")
+                        evidence = entry.get("evidence")
+                        context = evidence.get("section_context") if isinstance(evidence, Mapping) else None
+                        target = context.get("target_matches") if isinstance(context, Mapping) else None
+                        competing = context.get("competing_matches") if isinstance(context, Mapping) else None
+                        consistent = (
+                            isinstance(context, Mapping)
+                            and context.get("applicable") is True
+                            and isinstance(target, list)
+                            and isinstance(competing, list)
+                            and all(isinstance(term, str) and term for term in target + competing)
+                            and context.get("conflict") is (bool(competing) and not bool(target))
+                            and observed == (0 if competing and not target else 1)
+                        )
                         if (
                             type(observed) is not int
                             or observed not in (0, 1)
                             or (observed == 1) != (constraint.get("status") == "passed")
+                            or not consistent
                         ):
                             errors.append(_issue(
                                 "intent_section_context_inconsistent",
