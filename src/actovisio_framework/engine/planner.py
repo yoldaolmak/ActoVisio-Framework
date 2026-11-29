@@ -254,7 +254,17 @@ def build_visual_plan(
     #    when a different eligible image can cover another editorial slot.
     score_map = {slot["slot_id"]: scores for slot, scores in all_scores}
     candidate_fingerprints = collect_candidate_fingerprints(candidates)
-    selection = select_assignments(score_map, candidate_fingerprints=candidate_fingerprints)
+    section_priority = {
+        slot["slot_id"]: frozenset(
+            score.candidate_id for score in scores if score.section_relevance > 0
+        )
+        for slot, scores in all_scores
+        if section_context_evidence({}, slot, brief)["applicable"]
+    }
+    selection = select_assignments(
+        score_map, candidate_fingerprints=candidate_fingerprints,
+        section_priority=section_priority,
+    )
 
     # Selection and editor alternatives share one evidence/placement compiler.
     # Alternatives refer to actual provider candidate records. They are proposals:
@@ -270,7 +280,13 @@ def build_visual_plan(
             packs.append(
                 _planned_provenance(candidate_by_id[assigned.candidate_id], slot, brief)
             )
-        for score in slot_scores:
+        for score in sorted(
+            slot_scores,
+            key=lambda item: (
+                item.candidate_id not in section_priority.get(slot_id, frozenset()),
+                -item.final_score, item.candidate_id,
+            ),
+        ):
             if score.decision == "rejected" or (
                 assigned is not None and score.candidate_id == assigned.candidate_id
             ):
