@@ -43,7 +43,8 @@ under MIT. See the [Framework/Product boundary](docs/architecture/core-product-b
 
 ## Get started
 
-Requires Python 3.10+. The published canonical release is **0.14.0**. See
+Requires Python 3.10+. The published canonical release is **0.14.0**.
+The development candidate **0.15.0** is unreleased. See
 [Release Status](docs/release-status.md) for package, legacy `pictovap==0.13.0`,
 and source identity.
 
