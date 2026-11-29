@@ -240,7 +240,8 @@ def validate_intent_proof(
                         contextual_checks += 1
                         observed = constraint.get("observed")
                         if (
-                            type(observed) not in (int, float)
+                            isinstance(observed, bool)
+                            or not isinstance(observed, (int, float))
                             or not 0 <= observed <= 8
                             or (observed > 0) != (constraint.get("status") == "passed")
                         ):
