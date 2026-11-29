@@ -4,6 +4,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
+import tomllib
 import venv
 import zipfile
 from pathlib import Path
@@ -22,6 +23,8 @@ def one_wheel(directory):
 
 def main():
     canonical, legacy = map(one_wheel, sys.argv[1:])
+    project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    release_version = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
     with zipfile.ZipFile(canonical) as wheel:
         names = wheel.namelist()
         assert any(n.startswith("actovisio_framework/") for n in names)
@@ -32,7 +35,7 @@ def main():
         metadata = wheel.read(next(n for n in names if n.endswith('.dist-info/METADATA'))).decode()
         for extra in ('test', 'lint', 'typecheck'):
             assert f'Provides-Extra: {extra}' in metadata
-            assert f'actovisio-framework[{extra}]==0.14.0' in metadata
+            assert f'actovisio-framework[{extra}]=={release_version}' in metadata
         assert any(n.startswith("pictovap/") for n in names)
         assert not any(n.startswith("actovisio_framework/") for n in names)
         assert any(n.endswith("/licenses/LICENSE") for n in names)
@@ -48,17 +51,17 @@ def main():
             "from importlib.metadata import version; "
             "from actovisio_framework import sample_visual_plan, build_decision_pack, validate_decision_pack; "
             "assert find_spec('pictovap') is None; "
-            "assert version('actovisio-framework') == '0.14.0'; "
+            f"assert version('actovisio-framework') == '{release_version}'; "
             "assert validate_decision_pack(build_decision_pack(sample_visual_plan()))['status'] == 'passed'", cwd=root)
-        assert run(new_cli, "--version", cwd=root).strip() == "actovisio-framework 0.14.0"
+        assert run(new_cli, "--version", cwd=root).strip() == f"actovisio-framework {release_version}"
         assert "ActoVisio Framework Local Demo" in run(new_cli, "demo", cwd=root)
-        assert run(python, "-m", "actovisio_framework", "--version", cwd=root).strip() == "actovisio-framework 0.14.0"
+        assert run(python, "-m", "actovisio_framework", "--version", cwd=root).strip() == f"actovisio-framework {release_version}"
         # Existing released users can coexist before upgrading, with distinct
         # namespaces; the legacy shim is installed only after canonical.
         run(python, "-m", "pip", "install", "pictovap==0.13.0", cwd=root)
         run(python, "-c", "from importlib.metadata import version; "
             "assert version('pictovap') == '0.13.0'; "
-            "assert version('actovisio-framework') == '0.14.0'", cwd=root)
+            f"assert version('actovisio-framework') == '{release_version}'", cwd=root)
         run(python, "-c", "import json; from pathlib import Path; "
             "from pictovap import sample_visual_plan, build_decision_pack; "
             "Path('historical-pack.json').write_text(json.dumps(build_decision_pack(sample_visual_plan())))", cwd=root)
@@ -67,7 +70,7 @@ def main():
         run(python, "-c", "import json, importlib; from pathlib import Path; "
             "from importlib.metadata import version; from importlib.resources import files; "
             "import pictovap as old; import actovisio_framework as new; "
-            "assert version('pictovap') == version('actovisio-framework') == '0.14.0'; "
+            f"assert version('pictovap') == version('actovisio-framework') == '{release_version}'; "
             "assert old.build_decision_pack is new.build_decision_pack; "
             "assert importlib.import_module('pictovap.core.adapters') is "
             "importlib.import_module('actovisio_framework.core.adapters'); "
@@ -77,12 +80,12 @@ def main():
             "assert new.validate_decision_pack(pack)['status'] == 'passed'; "
             "assert new.build_decision_pack(new.sample_visual_plan()) == "
             "old.build_decision_pack(old.sample_visual_plan())", cwd=root)
-        assert run(old_cli, "--version", cwd=root).strip() == "pictovap 0.14.0"
-        assert run(python, "-m", "pictovap", "--version", cwd=root).strip() == "pictovap 0.14.0"
+        assert run(old_cli, "--version", cwd=root).strip() == f"pictovap {release_version}"
+        assert run(python, "-m", "pictovap", "--version", cwd=root).strip() == f"pictovap {release_version}"
         assert "ActoVisio Framework Local Demo" in run(old_cli, "demo", cwd=root)
         # Removing legacy compatibility must not delete canonical files.
         run(python, "-m", "pip", "uninstall", "-y", "pictovap", cwd=root)
-        assert run(new_cli, "--version", cwd=root).strip() == "actovisio-framework 0.14.0"
+        assert run(new_cli, "--version", cwd=root).strip() == f"actovisio-framework {release_version}"
         print("Canonical wheel, legacy upgrade, historical pack and uninstall isolation passed.")
 
 
