@@ -353,7 +353,10 @@ def observe_image(
             rendered = ImageOps.exif_transpose(image).convert("RGB")
             rendered.thumbnail((VISION_MAX_IMAGE_SIDE, VISION_MAX_IMAGE_SIDE))
             buffer = io.BytesIO()
-            rendered.save(buffer, format="JPEG", quality=85)
+            # Conversion and resizing can retain Image.info (including JPEG comments).
+            # Construct a new pixel-only image rather than relying on encoder defaults.
+            clean_pixels = Image.frombytes("RGB", rendered.size, rendered.tobytes())
+            clean_pixels.save(buffer, format="JPEG", quality=85)
         payload = buffer.getvalue()
         receipt["input_sha256"] = hashlib.sha256(payload).hexdigest()
         result = observer(payload, "image/jpeg", PIXEL_OBSERVATION.build_prompt("", {}))
