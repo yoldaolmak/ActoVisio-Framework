@@ -9,6 +9,7 @@ the returned plan, so a terminal view can never diverge from the artifact.
 from __future__ import annotations
 
 import hashlib
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -27,7 +28,7 @@ from actovisio_framework.core.sources import (
     fetch_candidates_with_evidence,
 )
 from actovisio_framework.core.visual_similarity import collect_candidate_fingerprints
-from actovisio_framework.engine.scoring import score_candidate
+from actovisio_framework.engine.scoring import score_candidate, section_context_evidence
 from actovisio_framework.intent import compile_intent_proof
 from actovisio_framework.testing.contracts import assert_image_source_contract
 
@@ -41,6 +42,97 @@ def _not_queried(profile: PublisherProfile | None, reason: str) -> list[SourceAt
         SourceAttempt(source=name, state=UNKNOWN, reason=reason)
         for name in (profile.image_sources if profile else ())
     ]
+
+
+def _discover_section_candidates(
+    brief: VisualBrief,
+    profile: PublisherProfile,
+    candidates: list[dict[str, Any]],
+    provider_adapter: object | None,
+    use_real_sources: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Opt-in, bounded discovery using the existing adapter contract.
+
+    The profile opts in explicitly. Configured sources may only be queried
+    here if they are local; an explicit adapter remains caller-authorized.
+    Query terms are not added to returned candidate metadata.
+    """
+    if profile.editorial_preferences.get("section_discovery") is not True:
+        return candidates, []
+    if provider_adapter is None and not (
+        use_real_sources and [name.strip().lower() for name in profile.image_sources] == ["local"]
+    ):
+        return candidates, []
+    pool: dict[str, dict[str, Any]] = {}
+    blocked: set[str] = set()
+    receipts: list[dict[str, Any]] = []
+    for candidate in candidates:
+        key = str(candidate["id"])
+        if key in blocked:
+            continue
+        if key in pool and pool[key] != candidate:
+            del pool[key]
+            blocked.add(key)
+        elif key not in pool:
+            pool[key] = deepcopy(candidate)
+    initial_conflicts = len(blocked)
+    searched: set[str] = set()
+    for slot in brief.image_slots:
+        if len(receipts) >= 3:
+            break
+        evidence = section_context_evidence({}, slot, brief)
+        if not evidence["applicable"]:
+            continue
+        if any(
+            (score := score_candidate(candidate, slot, brief)).decision == "selected"
+            and score.section_relevance > 0
+            for candidate in pool.values()
+        ):
+            continue
+        terms = evidence["heading_terms"][:4] + evidence["excerpt_terms"][:2]
+        query = " ".join(terms)
+        if not query or query in searched:
+            continue
+        searched.add(query)
+        receipt: dict[str, Any] = {
+            "slot_id": slot["slot_id"], "query": query,
+            "state": "observed", "returned": 0, "added": 0, "conflicting_ids": 0,
+        }
+        receipts.append(receipt)
+        try:
+            if provider_adapter is not None:
+                found = assert_image_source_contract(provider_adapter, query=query, count=3)
+            else:
+                fetched = fetch_candidates_with_evidence(profile, query=query, count=3)
+                found = fetched.candidates[:3]
+                receipt["sources"] = fetched.to_dict()
+                if not any(attempt.state == "observed" for attempt in fetched.attempts):
+                    receipt["state"] = "not_evaluable"
+        except Exception as exc:
+            # An error can contain credentials or private URLs. Record only its class.
+            receipt["state"] = "not_evaluable"
+            receipt["error_type"] = type(exc).__name__
+            continue
+        receipt["returned"] = len(found)
+        for candidate in found:
+            key = str(candidate["id"])
+            if key in blocked:
+                continue
+            if key in pool:
+                if pool[key] != candidate:
+                    # A reused identifier with different evidence is ambiguous.
+                    # Neither record may silently authorize a placement.
+                    del pool[key]
+                    blocked.add(key)
+                    receipt["conflicting_ids"] += 1
+                continue
+            pool[key] = deepcopy(candidate)
+            receipt["added"] += 1
+    if initial_conflicts:
+        # Preserve the existing per-search receipt shape; expose initial collisions
+        # even if no follow-up query could be constructed.
+        receipts.insert(0, {"state": "initial_conflicts", "conflicting_ids": initial_conflicts})
+    return list(pool.values()), receipts
 
 
 def _planned_provenance(
@@ -143,7 +235,10 @@ def build_visual_plan(
         candidates, attempts = fetched.candidates, list(fetched.attempts)
     else:
         attempts = _not_queried(profile, "not_queried_fixture_run")
-    if not candidates and not explicit_provider and fallback_candidates:
+    candidates, section_discovery = _discover_section_candidates(
+        brief, profile, candidates, provider_adapter, use_real_sources,
+    )
+    if not candidates and not explicit_provider and fallback_candidates and not section_discovery:
         candidates = [dict(candidate) for candidate in fallback_candidates]
         provider_mode = fallback_mode
 
@@ -241,6 +336,7 @@ def build_visual_plan(
                 "name": provider_name if explicit_provider else None,
             },
             "sources": [attempt.to_dict() for attempt in attempts],
+            **({"section_discovery": section_discovery} if section_discovery else {}),
         },
     }
 
