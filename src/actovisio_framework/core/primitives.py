@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from html.parser import HTMLParser
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional
 
 import yaml
@@ -120,7 +121,10 @@ def _append_subsection_slots(
     slots: list[dict[str, Any]], sections: list[tuple[dict[str, Any], str]],
 ) -> None:
     """Add uniquely addressable H3 jobs, retaining legacy H2 slot IDs."""
-    headings = [str(section["heading"]).casefold() for section, _ in sections]
+    def key(value: str) -> str:
+        return re.sub(r"\s+", " ", unicodedata.normalize("NFC", value)).strip().casefold()
+
+    headings = [key(str(section["heading"])) for section, _ in sections]
     parent: dict[str, Any] | None = None
     h2_index = 0
     ordered = [slots[0]]
@@ -130,7 +134,7 @@ def _append_subsection_slots(
             parent = slots[h2_index + 1]
             h2_index += 1
             ordered.append(parent)
-        elif section["level"] == "h3" and parent is not None and headings.count(heading.casefold()) == 1:
+        elif section["level"] == "h3" and parent is not None and headings.count(key(heading)) == 1:
             ordered.append({
                 "slot_id": f"subsection_{index}",
                 "purpose": f"inline_after_{heading.lower().replace(' ', '_')}",
