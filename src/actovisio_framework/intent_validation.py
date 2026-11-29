@@ -86,6 +86,7 @@ def validate_intent_proof(
     graph = _object(root.get("graph"), "$.graph", errors)
     graph_slot_ids: list[str] = []
     contextual_slots: set[str] = set()
+    section_context_slots: set[str] = set()
     if graph is not None:
         if graph.get("schema_version") != INTENT_SCHEMA_VERSION:
             errors.append(_issue(
@@ -127,6 +128,8 @@ def validate_intent_proof(
                         kind = constraint.get("kind")
                         if constraint.get("code") == "contextual_evidence" and kind == "hard":
                             contextual_slots.add(str(slot_id))
+                        if constraint.get("code") == "section_context_consistency" and kind == "hard":
+                            section_context_slots.add(str(slot_id))
                         if kind not in _CONSTRAINT_KINDS:
                             errors.append(_issue(
                                 "intent_constraint_kind",
@@ -210,6 +213,7 @@ def validate_intent_proof(
             soft_constraints = _list(entry.get("soft_constraints"), f"{path}.soft_constraints", errors)
             entry_failed = False
             contextual_checks = 0
+            section_context_checks = 0
             for constraint_group, constraint_list in (
                 ("hard_constraints", hard_constraints),
                 ("soft_constraints", soft_constraints),
@@ -250,6 +254,45 @@ def validate_intent_proof(
                                 constraint_path,
                                 "Contextual status must match its numeric evidence.",
                             ))
+                    if (
+                        constraint.get("code") == "section_context_consistency"
+                        and constraint_group == "hard_constraints"
+                    ):
+                        section_context_checks += 1
+                        observed = constraint.get("observed")
+                        evidence = entry.get("evidence")
+                        context = evidence.get("section_context") if isinstance(evidence, Mapping) else None
+                        target = context.get("target_matches") if isinstance(context, Mapping) else None
+                        competing = context.get("competing_matches") if isinstance(context, Mapping) else None
+                        consistent = (
+                            isinstance(context, Mapping)
+                            and context.get("applicable") is True
+                            and isinstance(target, list)
+                            and isinstance(competing, list)
+                            and all(isinstance(term, str) and term for term in target + competing)
+                            and context.get("conflict") is (bool(competing) and not bool(target))
+                            and observed == (0 if competing and not target else 1)
+                        )
+                        if (
+                            type(observed) is not int
+                            or observed not in (0, 1)
+                            or (observed == 1) != (constraint.get("status") == "passed")
+                            or not consistent
+                        ):
+                            errors.append(_issue(
+                                "intent_section_context_inconsistent",
+                                constraint_path,
+                                "Section context status must match its evidence.",
+                            ))
+                        if (
+                            constraint.get("status") == "failed"
+                            and assignment == AssignmentState.ASSIGNED.value
+                        ):
+                            errors.append(_issue(
+                                "intent_section_context_conflict",
+                                constraint_path,
+                                "Assigned candidate has unresolved competing section evidence.",
+                            ))
                     if constraint.get("status") == "failed" and constraint_group == "hard_constraints":
                         entry_failed = True
                         if (
@@ -266,6 +309,12 @@ def validate_intent_proof(
                     "intent_contextual_evidence_required",
                     f"{path}.hard_constraints",
                     "Declared contextual evidence requires exactly one hard evaluation.",
+                ))
+            if str(slot_id) in section_context_slots and section_context_checks != 1:
+                errors.append(_issue(
+                    "intent_section_context_required",
+                    f"{path}.hard_constraints",
+                    "Declared section context requires exactly one hard evaluation.",
                 ))
             if entry_failed:
                 hard_failure_entries += 1
