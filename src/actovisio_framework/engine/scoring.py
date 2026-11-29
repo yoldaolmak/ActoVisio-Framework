@@ -7,9 +7,29 @@ human-readable reason that produced it.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Any
 
 from actovisio_framework.core.primitives import FitScore, VisualBrief, _metadata_text
+
+
+# Lexical evidence is deliberately conservative; it does not establish visual identity.
+_GENERIC_TERMS = frozenset({
+    "the", "and", "for", "with", "from", "this", "that", "into", "after",
+    "are", "was", "were", "you", "your", "our", "how", "what", "when",
+    "article", "guide", "content", "image", "photo", "picture", "stock",
+    "bir", "ile", "için", "icin", "olan", "olarak", "daha", "çok", "cok",
+    "veya", "ama", "görsel", "gorsel", "fotoğraf", "fotograf", "rehber",
+})
+
+
+def _context_terms(value: str) -> set[str]:
+    normalized = unicodedata.normalize("NFC", value).casefold().replace("i\u0307", "i")
+    return {
+        word for word in re.findall(r"[^\W\d_]+", normalized)
+        if len(word) >= 3 and word not in _GENERIC_TERMS
+    }
 
 
 def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: VisualBrief) -> FitScore:
@@ -23,17 +43,17 @@ def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: Visu
         brief.frontmatter,
         "keywords", "tags", "categories", "category", "audience", "location",
     )
-    topic_words = set((brief.topic + " " + brief.article_title + " " + metadata_context).lower().split())
-    kw = set(k.lower() for k in candidate.get("keywords", []))
+    topic_words = _context_terms(brief.topic + " " + brief.article_title + " " + metadata_context)
+    kw = _context_terms(" ".join(candidate.get("keywords", [])))
     overlap = len(topic_words & kw)
     contextual = min(overlap / max(len(topic_words), 1) * 5.0, 5.0)
 
     # Section relevance: keyword overlap with target heading and context
     section_excerpt = slot.get("section_excerpt", "")
     section_text = f"{target_heading} {section_excerpt}".strip()
-    section_words = set(section_text.lower().split()) if section_text else set()
+    section_words = _context_terms(section_text)
     section_overlap = len(section_words & kw)
-    section_rel = min(section_overlap / max(len(section_words), 1) * 3.0, 3.0) if section_words else 1.5
+    section_rel = min(section_overlap / max(len(section_words), 1) * 3.0, 3.0) if section_words else 0.0
 
     # Technical quality: based on resolution
     w = candidate.get("width", 0)
@@ -91,6 +111,9 @@ def score_candidate(candidate: dict[str, Any], slot: dict[str, Any], brief: Visu
     elif license_conf < 0.5:
         decision = "rejected"
         reason = f"License status unclear ({lic})"
+    elif round(contextual, 2) + round(section_rel, 2) <= 0.0:
+        decision = "rejected"
+        reason = "No meaningful contextual keyword evidence; leave slot unfilled or review another source"
     elif final >= 8.0:
         decision = "selected"
         reason = f"Strong fit: contextual={contextual:.1f}, quality={tech:.1f}, license={license_conf:.1f}"

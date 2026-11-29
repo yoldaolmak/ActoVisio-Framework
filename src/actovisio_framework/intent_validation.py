@@ -85,6 +85,7 @@ def validate_intent_proof(
 
     graph = _object(root.get("graph"), "$.graph", errors)
     graph_slot_ids: list[str] = []
+    contextual_slots: set[str] = set()
     if graph is not None:
         if graph.get("schema_version") != INTENT_SCHEMA_VERSION:
             errors.append(_issue(
@@ -124,6 +125,8 @@ def validate_intent_proof(
                             errors,
                         )
                         kind = constraint.get("kind")
+                        if constraint.get("code") == "contextual_evidence" and kind == "hard":
+                            contextual_slots.add(str(slot_id))
                         if kind not in _CONSTRAINT_KINDS:
                             errors.append(_issue(
                                 "intent_constraint_kind",
@@ -206,6 +209,7 @@ def validate_intent_proof(
             hard_constraints = _list(entry.get("hard_constraints"), f"{path}.hard_constraints", errors)
             soft_constraints = _list(entry.get("soft_constraints"), f"{path}.soft_constraints", errors)
             entry_failed = False
+            contextual_checks = 0
             for constraint_group, constraint_list in (
                 ("hard_constraints", hard_constraints),
                 ("soft_constraints", soft_constraints),
@@ -229,8 +233,40 @@ def validate_intent_proof(
                             f"{constraint_path}.status",
                             "Evaluated constraint status must be passed or failed.",
                         ))
+                    if (
+                        constraint.get("code") == "contextual_evidence"
+                        and constraint_group == "hard_constraints"
+                    ):
+                        contextual_checks += 1
+                        observed = constraint.get("observed")
+                        if (
+                            isinstance(observed, bool)
+                            or not isinstance(observed, (int, float))
+                            or not 0 <= observed <= 8
+                            or (observed > 0) != (constraint.get("status") == "passed")
+                        ):
+                            errors.append(_issue(
+                                "intent_contextual_evidence_inconsistent",
+                                constraint_path,
+                                "Contextual status must match its numeric evidence.",
+                            ))
                     if constraint.get("status") == "failed" and constraint_group == "hard_constraints":
                         entry_failed = True
+                        if (
+                            constraint.get("code") == "contextual_evidence"
+                            and assignment == AssignmentState.ASSIGNED.value
+                        ):
+                            errors.append(_issue(
+                                "intent_contextual_evidence_missing",
+                                constraint_path,
+                                "Assigned candidate lacks contextual evidence.",
+                            ))
+            if str(slot_id) in contextual_slots and contextual_checks != 1:
+                errors.append(_issue(
+                    "intent_contextual_evidence_required",
+                    f"{path}.hard_constraints",
+                    "Declared contextual evidence requires exactly one hard evaluation.",
+                ))
             if entry_failed:
                 hard_failure_entries += 1
 

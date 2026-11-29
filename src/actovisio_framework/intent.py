@@ -108,6 +108,7 @@ def build_visual_intent_graph(
         IntentConstraint("license_declared", "hard", "candidate declares a usable license"),
         IntentConstraint("source_reference", "hard", "candidate exposes a local path or source URL"),
         IntentConstraint("minimum_dimensions", "hard", "candidate is at least 800x600 pixels"),
+        IntentConstraint("contextual_evidence", "hard", "candidate has nonzero contextual or section relevance"),
         IntentConstraint("semantic_alignment", "soft", "candidate keywords align with the slot context"),
         IntentConstraint("technical_headroom", "soft", "candidate meets the preferred 1200x800 dimensions"),
         IntentConstraint("cms_suitability", "soft", "candidate fits the target placement role"),
@@ -183,6 +184,12 @@ def build_decision_ledger(
             width = candidate.get("width", 0)
             height = candidate.get("height", 0)
             hard_checks = [
+                _check(
+                    "contextual_evidence",
+                    score.contextual_relevance + score.section_relevance > 0.0,
+                    round(score.contextual_relevance + score.section_relevance, 2),
+                    "nonzero contextual or section relevance",
+                ),
                 _check(
                     "license_declared",
                     license_value not in {"", "unknown", "none"},

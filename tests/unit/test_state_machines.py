@@ -164,7 +164,10 @@ def test_validate_intent_proof_with_relaxed_policy() -> None:
             "local_path": "/tmp/a.jpg",
         }
     ]
-    score_review = FitScore(candidate_id="c1", slot_id="slot_1", final_score=8.5, decision="needs_review")
+    score_review = FitScore(
+        candidate_id="c1", slot_id="slot_1", final_score=8.5,
+        contextual_relevance=1.0, decision="needs_review",
+    )
 
     proof = compile_intent_proof(
         brief,

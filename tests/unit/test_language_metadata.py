@@ -9,6 +9,8 @@ from actovisio_framework.core.primitives import VisualBrief
 from actovisio_framework.core.profile import PublisherProfile
 from actovisio_framework.core.demo_metadata import generate_local_alt_text, generate_local_caption
 from actovisio_framework.engine.reporting import generate_markdown_report
+from actovisio_framework.engine.planner import build_visual_plan
+from actovisio_framework.testing import sample_candidate
 
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 TURKISH_ARTICLE_PATH = FIXTURE_DIR / "turkish-coffee-article.md"
@@ -192,4 +194,24 @@ def test_pictovap_plan_works_with_turkish_article(tmp_path):
     
     report_text = output_md.read_text(encoding="utf-8")
     assert "**Language:** tr" in report_text
-    assert "Çekirdek seçimi" in report_text or "Ekipman" in report_text
+    # The generic travel fallback is not evidence for a coffee article.
+    assert plan_data["cms_placement"]["placements"] == []
+    assert plan_data["provenance_packs"] == []
+    assert "No meaningful contextual keyword evidence" in report_text
+
+
+def test_turkish_plan_with_relevant_candidates_generates_localized_metadata():
+    candidates = [
+        {**sample_candidate("coffee-beans"), "provider": "local",
+         "keywords": ["kahve", "çekirdek", "seçimi", "coffee", "beans"]},
+        {**sample_candidate("coffee-equipment"), "provider": "local",
+         "keywords": ["kahve", "ekipman", "v60", "coffee", "equipment"]},
+    ]
+    plan = build_visual_plan(
+        TURKISH_ARTICLE_PATH, PublisherProfile.get_default_profile(),
+        use_real_sources=False, fallback_candidates=candidates,
+    )
+    assert plan["cms_placement"]["placements"]
+    assert all(item["caption"] for item in plan["cms_placement"]["placements"])
+    report = generate_markdown_report(plan)
+    assert "Çekirdek seçimi" in report or "Ekipman" in report or "Kahve" in report
