@@ -84,7 +84,7 @@ def _discover_section_candidates(
         if not evidence["applicable"]:
             continue
         if any(
-            (score := score_candidate(candidate, slot, brief)).decision == "selected"
+            (score := score_candidate(candidate, slot, brief, profile=profile)).decision == "selected"
             and score.section_relevance > 0
             for candidate in pool.values()
         ):
@@ -208,7 +208,8 @@ def build_visual_plan(
         if article_path is None:
             raise ValueError("An article path or VisualBrief is required")
         brief = VisualBrief.from_markdown(
-            str(article_path), fallback_lang=profile.language if profile else "en"
+            str(article_path), fallback_lang=profile.language if profile else "en",
+            include_subsections=profile.include_subsections()
         )
     serialized_source = source_label or brief.source_path or str(article_path or "article")
     brief.source_path = serialized_source
@@ -245,7 +246,7 @@ def build_visual_plan(
     # 2. Score every candidate against every slot.
     all_scores = []
     for slot in brief.image_slots:
-        slot_scores = [score_candidate(candidate, slot, brief) for candidate in candidates]
+        slot_scores = [score_candidate(candidate, slot, brief, profile=profile) for candidate in candidates]
         slot_scores.sort(key=lambda score: score.final_score, reverse=True)
         all_scores.append((slot, slot_scores))
 
