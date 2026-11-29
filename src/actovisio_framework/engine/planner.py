@@ -9,6 +9,7 @@ the returned plan, so a terminal view can never diverge from the artifact.
 from __future__ import annotations
 
 import hashlib
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -59,12 +60,22 @@ def _discover_section_candidates(
     if profile.editorial_preferences.get("section_discovery") is not True:
         return candidates, []
     if provider_adapter is None and not (
-        use_real_sources and all(name.strip().lower() == "local" for name in profile.image_sources)
+        use_real_sources and [name.strip().lower() for name in profile.image_sources] == ["local"]
     ):
         return candidates, []
-    pool = {str(candidate["id"]): candidate for candidate in candidates}
+    pool: dict[str, dict[str, Any]] = {}
     blocked: set[str] = set()
     receipts: list[dict[str, Any]] = []
+    for candidate in candidates:
+        key = str(candidate["id"])
+        if key in blocked:
+            continue
+        if key in pool and pool[key] != candidate:
+            del pool[key]
+            blocked.add(key)
+        elif key not in pool:
+            pool[key] = deepcopy(candidate)
+    initial_conflicts = len(blocked)
     searched: set[str] = set()
     for slot in brief.image_slots:
         if len(receipts) >= 3:
@@ -115,8 +126,12 @@ def _discover_section_candidates(
                     blocked.add(key)
                     receipt["conflicting_ids"] += 1
                 continue
-            pool[key] = candidate
+            pool[key] = deepcopy(candidate)
             receipt["added"] += 1
+    if initial_conflicts:
+        # Preserve the existing per-search receipt shape; expose initial collisions
+        # even if no follow-up query could be constructed.
+        receipts.insert(0, {"state": "initial_conflicts", "conflicting_ids": initial_conflicts})
     return list(pool.values()), receipts
 
 
