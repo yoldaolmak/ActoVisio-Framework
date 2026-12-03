@@ -9,9 +9,10 @@ pipeline.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Mapping
+from typing import AbstractSet, Any, Mapping
 
 from actovisio_framework.core.states import CandidateDecision
 from actovisio_framework.core.visual_similarity import visual_similarity
@@ -41,6 +42,8 @@ class SelectionResult:
     warnings: tuple[str, ...] = ()
     diversity_penalty: float = 0.0
     similarity_pairs: tuple[Mapping[str, Any], ...] = ()
+    section_priority_slots: tuple[str, ...] = ()
+    section_priority_filled: int = 0
 
     @property
     def coverage_ratio(self) -> float:
@@ -67,6 +70,13 @@ class SelectionResult:
             "similarity_pairs": [dict(pair) for pair in self.similarity_pairs],
             "unfilled_slots": list(self.unfilled_slots),
             "warnings": list(self.warnings),
+            **({
+                "section_evidence_priority": {
+                    "slots": list(self.section_priority_slots),
+                    "filled_with_positive_evidence": self.section_priority_filled,
+                    "objective": "positive_section_coverage_before_adjusted_score",
+                },
+            } if self.section_priority_slots else {}),
         }
 
 
@@ -124,26 +134,83 @@ def _selected_similarity_pairs(
     return tuple(pairs)
 
 
+def _reserve_positive_assignments(
+    eligible: Mapping[str, list[Any]],
+    priority: Mapping[str, AbstractSet[str]],
+) -> dict[str, Any]:
+    """Find maximum positive-evidence coverage by augmenting existing matches.
+
+    Only already eligible edges participate. Each search visits a candidate
+    and a slot at most once; no exponential enumeration or recursion is used.
+    Score ordering makes the result deterministic, but the secondary score
+    and diversity objective is not globally optimized in this large-pool path.
+    """
+    edges: dict[str, dict[str, Any]] = {
+        slot_id: {
+            score.candidate_id: score for score in scores
+            if score.candidate_id in priority.get(slot_id, frozenset())
+        }
+        for slot_id, scores in eligible.items()
+    }
+    reserved: dict[str, Any] = {}
+    owner: dict[str, str] = {}
+    for root in sorted(edges, key=lambda slot_id: (len(edges[slot_id]), slot_id)):
+        if not edges[root]:
+            continue
+        queue = deque([root])
+        visited = {root}
+        parent: dict[str, str] = {}
+        free: str | None = None
+        while queue and free is None:
+            slot_id = queue.popleft()
+            for candidate_id in edges[slot_id]:
+                if candidate_id in parent:
+                    continue
+                parent[candidate_id] = slot_id
+                occupied_by = owner.get(candidate_id)
+                if occupied_by is None:
+                    free = candidate_id
+                    break
+                if occupied_by not in visited:
+                    visited.add(occupied_by)
+                    queue.append(occupied_by)
+        while free is not None:
+            slot_id = parent[free]
+            previous = reserved.get(slot_id)
+            reserved[slot_id] = edges[slot_id][free]
+            owner[free] = slot_id
+            free = previous.candidate_id if previous is not None else None
+    return reserved
+
+
 def select_assignments(
     scores_by_slot: Mapping[str, list[Any]],
     *,
     policy: SelectionPolicy | None = None,
     candidate_fingerprints: Mapping[str, str] | None = None,
+    section_priority: Mapping[str, AbstractSet[str]] | None = None,
 ) -> SelectionResult:
     """Choose a globally optimal, non-conflicting candidate for each slot.
 
     The dynamic-programming solver is exact for the normal adapter contract
     (up to 20 distinct candidates).  Larger result sets use a deterministic
     scarcity-first fallback, keeping runtime bounded for unusually large
-    external providers without adding a dependency.
+    external providers without adding a dependency. When section_priority is
+    supplied, the exact solver first maximizes positive-evidence placements;
+    the larger-pool fallback finds maximum positive-evidence coverage by
+    augmenting matches, then fills remaining slots heuristically.
     """
     policy = policy or SelectionPolicy()
     fingerprints = candidate_fingerprints or {}
     slot_ids = list(scores_by_slot)
+    priority = section_priority or {}
+
+    def positive(slot_id: str, score: Any) -> int:
+        return int(score.candidate_id in priority.get(slot_id, frozenset()))
     eligible: dict[str, list[Any]] = {
         slot_id: sorted(
             (score for score in scores if _eligible(score, policy)),
-            key=lambda score: (-score.final_score, score.candidate_id),
+            key=lambda score: (-positive(slot_id, score), -score.final_score, score.candidate_id),
         )
         for slot_id, scores in scores_by_slot.items()
     }
@@ -156,9 +223,9 @@ def select_assignments(
         candidate_index = {candidate_id: index for index, candidate_id in enumerate(candidate_ids)}
 
         @lru_cache(maxsize=None)
-        def solve(index: int, used_mask: int) -> tuple[float, int, tuple[tuple[str, str], ...], float, float]:
+        def solve(index: int, used_mask: int) -> tuple[int, float, int, tuple[tuple[str, str], ...]]:
             if index == len(slot_ids):
-                return 0.0, 0, (), 0.0, 0.0
+                return 0, 0.0, 0, ()
             slot_id = slot_ids[index]
             best = solve(index + 1, used_mask)
             for score in eligible[slot_id]:
@@ -168,29 +235,22 @@ def select_assignments(
                 pair_penalty = _pair_penalty(
                     score.candidate_id, used_mask, candidate_ids, fingerprints, policy
                 )
-                tail_score, tail_count, tail_assignments, tail_raw, tail_penalty = solve(
+                tail_positive, tail_score, tail_count, tail_assignments = solve(
                     index + 1, used_mask | bit
                 )
                 candidate = (
+                    tail_positive + positive(slot_id, score),
                     tail_score + score.final_score - pair_penalty,
                     tail_count + 1,
                     ((slot_id, score.candidate_id),) + tail_assignments,
-                    tail_raw + score.final_score,
-                    tail_penalty + pair_penalty,
                 )
-                if (
-                    candidate[0] > best[0]
-                    or (candidate[0] == best[0] and candidate[1] > best[1])
-                    or (
-                        candidate[0] == best[0]
-                        and candidate[1] == best[1]
-                        and candidate[2] < best[2]
-                    )
+                if candidate[:3] > best[:3] or (
+                    candidate[:3] == best[:3] and candidate[3] < best[3]
                 ):
                     best = candidate
             return best
 
-        _, _, chosen, _, _ = solve(0, 0)
+        _, _, _, chosen = solve(0, 0)
         chosen_ids = dict(chosen)
         assignments = {
             slot_id: next(score for score in eligible[slot_id] if score.candidate_id == candidate_id)
@@ -199,14 +259,26 @@ def select_assignments(
     else:
         # External providers may return very large candidate sets.  Preserve
         # bounded runtime while still prioritising constrained editorial slots.
-        used: set[str] = set()
-        for slot_id, scores in sorted(eligible.items(), key=lambda item: (len(item[1]), item[0])):
+        assignments = _reserve_positive_assignments(eligible, priority)
+        used: set[str] = {score.candidate_id for score in assignments.values()}
+        for slot_id, scores in sorted(
+            eligible.items(),
+            key=lambda item: (
+                not any(positive(item[0], score) for score in item[1]),
+                sum(positive(item[0], score) for score in item[1]),
+                len(item[1]),
+                item[0],
+            ),
+        ):
+            if slot_id in assignments:
+                continue
             selected = max(
                 (
                     score for score in scores
                     if score.candidate_id not in used
                 ),
                 key=lambda score: (
+                    positive(slot_id, score),
                     score.final_score - _pair_penalty(
                         score.candidate_id,
                         sum(1 << candidate_ids.index(item) for item in used),
@@ -245,6 +317,8 @@ def select_assignments(
         warnings=tuple(warnings),
         diversity_penalty=diversity_penalty,
         similarity_pairs=similarity_pairs,
+        section_priority_slots=tuple(slot_id for slot_id in slot_ids if slot_id in priority),
+        section_priority_filled=sum(positive(slot_id, score) for slot_id, score in assignments.items()),
     )
 
 

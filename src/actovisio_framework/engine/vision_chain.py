@@ -17,16 +17,18 @@ metadata and should know if that failed.
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
 import re
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Mapping
 
 from actovisio_framework.utils.config import env_str, load_project_env
-from actovisio_framework.vision_templates import TRAVEL_BLOG
+from actovisio_framework.vision_templates import PIXEL_OBSERVATION, TRAVEL_BLOG
 
 load_project_env()
 
@@ -114,7 +116,7 @@ def _analyze_lm_studio(
     except Exception as e:
         raise RuntimeError(f"LM Studio is not running or unreachable: {e}")
 
-    b64_mime, b64_data = _image_b64(image_path, max_side=1024)
+    b64_data, b64_mime = _image_b64(image_path, max_side=1024)
     prompt = _vision_prompt(image_path, location_hint, post_context, template)
 
     # The target output language is already specified inside `prompt` itself
@@ -307,6 +309,77 @@ def analyze_image_vision_chain(
     )
 
 
+def observe_image(
+    image_path: str,
+    *,
+    observer: Callable[[bytes, str, str], Mapping[str, Any]] | None = None,
+) -> Dict[str, Any]:
+    """Observe a local image through an explicitly supplied authorized visual model.
+
+    The caller owns provider admission and transport. This function invokes
+    the supplied observer at most once with sanitized JPEG bytes, MIME type,
+    and a fixed pixel-only prompt. It never chooses a provider, loads an
+    inference credential, or invokes the legacy metadata chain as fallback.
+
+    The observer must return its actual inference receipt: provider, model,
+    receipt_id, input_sha256, visible_subjects and uncertain. The digest must
+    describe the transmitted image, not a text prompt or a URL. The Framework
+    checks consistency, not authenticity of the caller's upstream receipt.
+    """
+    from PIL import Image, ImageOps
+    from actovisio_framework.core.media_quality import observation_subjects
+
+    receipt: Dict[str, Any] = {
+        "status": "not_evaluable", "context_independent": True,
+        "identity_verified": False,
+    }
+    if observer is None:
+        receipt["error_type"] = "visual_observer_not_configured"
+        return receipt
+    try:
+        path = Path(image_path)
+        if not path.is_file():
+            raise ValueError("local regular file required")
+        with path.open("rb") as stream:
+            data = stream.read(20 * 1024 * 1024 + 1)
+        if not data or len(data) > 20 * 1024 * 1024:
+            raise ValueError("image byte limit exceeded")
+        receipt["image_sha256"] = hashlib.sha256(data).hexdigest()
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 40_000_000:
+                raise ValueError("unsupported image format or pixel limit")
+            if getattr(image, "n_frames", 1) != 1:
+                raise ValueError("animated images are not supported")
+            rendered = ImageOps.exif_transpose(image).convert("RGB")
+            rendered.thumbnail((VISION_MAX_IMAGE_SIDE, VISION_MAX_IMAGE_SIDE))
+            buffer = io.BytesIO()
+            # Conversion and resizing can retain Image.info (including JPEG comments).
+            # Construct a new pixel-only image rather than relying on encoder defaults.
+            clean_pixels = Image.frombytes("RGB", rendered.size, rendered.tobytes())
+            clean_pixels.save(buffer, format="JPEG", quality=85)
+        payload = buffer.getvalue()
+        receipt["input_sha256"] = hashlib.sha256(payload).hexdigest()
+        result = observer(payload, "image/jpeg", PIXEL_OBSERVATION.build_prompt("", {}))
+        if not isinstance(result, Mapping):
+            raise ValueError("missing observation receipt")
+        if result.get("input_sha256") != receipt["input_sha256"]:
+            raise ValueError("observation input digest mismatch")
+        for field in ("provider", "model", "receipt_id"):
+            value = result.get(field)
+            if not isinstance(value, str) or not value.strip() or len(value) > 256:
+                raise ValueError("incomplete model receipt")
+        subjects, uncertain = observation_subjects(result)
+        receipt.update({
+            "status": "observed",
+            "source": result["provider"], "model": result["model"],
+            "receipt_id": result["receipt_id"],
+            "visible_subjects": subjects, "uncertain": uncertain,
+        })
+    except Exception as exc:
+        receipt["error_type"] = type(exc).__name__
+    return receipt
+
+
 def has_any_vision_source() -> bool:
     """Is at least one vision provider available right now?"""
     try:
@@ -317,4 +390,4 @@ def has_any_vision_source() -> bool:
     return bool(env_str("GEMINI_API_KEY", ""))
 
 
-__all__ = ["analyze_image_vision_chain", "has_any_vision_source"]
+__all__ = ["analyze_image_vision_chain", "has_any_vision_source", "observe_image"]
