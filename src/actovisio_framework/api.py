@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -95,15 +96,32 @@ def create_wordpress_visual_plan(
     provider_adapter: object | None = None,
     provider_name: str | None = None,
     report_renderer: object | None = None,
+    post_context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a visual plan from a WordPress Gutenberg post without writes.
 
     The post is read through the WordPress REST API edit context. No content or
     media is written; publishing remains a separate, explicit operation.
-    """
-    from actovisio_framework.services.wordpress import fetch_post_context
 
-    post = fetch_post_context(post_id, site=site)
+    A caller that already holds an authenticated edit-context read can pass it
+    as ``post_context`` (integer ``id`` equal to ``post_id``, string ``title``
+    and raw Gutenberg ``content_raw``). The Framework then needs no WordPress
+    credential and performs no read of its own; the caller is responsible for
+    where that content came from and for detecting later edits.
+    """
+    if post_context is None:
+        from actovisio_framework.services.wordpress import fetch_post_context
+
+        post = fetch_post_context(post_id, site=site)
+    else:
+        if (
+            not isinstance(post_context, Mapping)
+            or type(post_context.get("id")) is not int
+            or post_context["id"] != post_id
+            or not all(isinstance(post_context.get(key), str) for key in ("title", "content_raw"))
+        ):
+            raise ValueError(f"post_context does not describe WordPress post {post_id}")
+        post = dict(post_context)
     if not post:
         raise ValueError(f"WordPress post {post_id} could not be read")
     raw_content = str(post.get("content_raw") or "")

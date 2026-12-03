@@ -11,6 +11,8 @@
 - Experimental provider-independent pixel observation and separate lexical
   comparison, with source and input digests, caller-supplied inference receipt
   checks, uncertainty handling, and no implicit provider fallback.
+- `create_wordpress_visual_plan(..., post_context=...)` accepts an already
+  authenticated edit-context read, so planning needs no WordPress credential.
 
 ### Fixed
 
