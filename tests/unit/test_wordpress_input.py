@@ -227,28 +227,65 @@ def test_upload_media_declares_the_file_s_own_content_type(monkeypatch, tmp_path
     assert sent["Content-Type"] == "image/png"
 
 
-def test_supplied_post_context_needs_no_wordpress_credential(monkeypatch, tmp_path):
+def test_supplied_post_context_needs_no_wordpress_credential(monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("the Framework must not read WordPress itself")
 
+    for var in (
+        "WP_URL",
+        "WP_USER",
+        "WP_APP_PASSWORD",
+        "NEWSROOM_URL",
+        "NEWSROOM_USER",
+        "NEWSROOM_APP_PASSWORD",
+    ):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr("actovisio_framework.services.wordpress.fetch_post_context", forbidden)
-    context = {"id": 42, "title": "Alpha", "content_raw": "<h2>One</h2><p>Text about one.</p>"}
+    context = {
+        "id": 42,
+        "title": "Mountain Weekend",
+        "content_raw": (
+            "<!-- wp:heading --><h2>Forest Path Guide</h2><!-- /wp:heading -->"
+            "<!-- wp:paragraph --><p>Follow the quiet forest path with a minimal backpack.</p><!-- /wp:paragraph -->"
+            "<!-- wp:heading --><h2>Quiet Lake Sunset</h2><!-- /wp:heading -->"
+            "<!-- wp:paragraph --><p>Watch sunset mountains across the quiet lake.</p><!-- /wp:paragraph -->"
+        ),
+    }
     plan = create_wordpress_visual_plan(42, site="newsroom", post_context=context)
     assert plan["source_path"] == "wordpress://newsroom/posts/42"
-    assert plan["visual_brief"]["article_title"] == "Alpha"
+    assert plan["visual_brief"]["article_title"] == "Mountain Weekend"
     assert plan["visual_brief"]["article_id"] == "42"
+    assert [section["heading"] for section in plan["visual_brief"]["sections"]] == [
+        "Forest Path Guide",
+        "Quiet Lake Sunset",
+    ]
+    slots_by_id = {slot["slot_id"]: slot for slot in plan["visual_brief"]["image_slots"]}
+    assert slots_by_id["section_0"]["target_heading"] == "Forest Path Guide"
+    assert "minimal backpack" in slots_by_id["section_0"]["section_excerpt"]
+    assert slots_by_id["section_1"]["target_heading"] == "Quiet Lake Sunset"
+    assert "sunset mountains" in slots_by_id["section_1"]["section_excerpt"]
+    placements_by_slot = {item["slot_id"]: item for item in plan["cms_placement"]["placements"]}
+    assert placements_by_slot["section_0"]["target_section"] == "Forest Path Guide"
+    assert "Follow the quiet forest path" in placements_by_slot["section_0"]["caption"]
+    assert placements_by_slot["section_1"]["target_section"] == "Quiet Lake Sunset"
+    assert "Watch sunset mountains" in placements_by_slot["section_1"]["caption"]
 
 
 @pytest.mark.parametrize(
-    "context",
+    ("post_id", "context"),
     [
-        {},
-        {"id": 43, "title": "A", "content_raw": "x"},
-        {"id": "42", "title": "A", "content_raw": "x"},
-        {"id": 42, "title": "A"},
-        {"id": 42, "title": "A", "content_raw": ""},
+        (42, {}),
+        (42, "not-a-mapping"),
+        (42, ["list"]),
+        (42, {"id": 43, "title": "A", "content_raw": "x"}),
+        (42, {"id": "42", "title": "A", "content_raw": "x"}),
+        (1, {"id": True, "title": "A", "content_raw": "x"}),
+        (42, {"id": 42, "title": 123, "content_raw": "x"}),
+        (42, {"id": 42, "title": "A", "content_raw": ["x"]}),
+        (42, {"id": 42, "title": "A"}),
+        (42, {"id": 42, "title": "A", "content_raw": ""}),
     ],
 )
-def test_supplied_post_context_must_describe_the_post(context):
+def test_supplied_post_context_must_describe_the_post(post_id, context):
     with pytest.raises(ValueError):
-        create_wordpress_visual_plan(42, post_context=context)
+        create_wordpress_visual_plan(post_id, post_context=context)
