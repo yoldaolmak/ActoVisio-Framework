@@ -104,6 +104,21 @@ class PublisherProfile:
         self.forbidden_patterns = _string_list(self.forbidden_patterns, "forbidden_patterns", allow_empty=True)
         for field_name in _RULE_FIELDS:
             setattr(self, field_name, _rule_mapping(getattr(self, field_name), field_name))
+        self.inline_minimum_height()
+        self.include_subsections()
+
+    def inline_minimum_height(self) -> int:
+        """Explicit bounded editorial exception; featured requirements remain unchanged."""
+        value = self.editorial_preferences.get("inline_minimum_height", 600)
+        if not isinstance(value, int) or isinstance(value, bool) or value not in range(500, 601):
+            raise PublisherProfileError("inline_minimum_height must be an integer from 500 to 600")
+        return value
+
+    def include_subsections(self) -> bool:
+        value = self.editorial_preferences.get("include_subsections", False)
+        if not isinstance(value, bool):
+            raise PublisherProfileError("include_subsections must be boolean")
+        return value
 
     @classmethod
     def get_default_profile(cls) -> "PublisherProfile":
@@ -148,3 +163,8 @@ class PublisherProfile:
         except yaml.YAMLError as exc:
             raise PublisherProfileError(f"Invalid YAML in publisher profile '{path}': {exc}") from exc
         return cls.from_mapping(data)
+
+
+def minimum_dimensions(slot: Mapping[str, Any], profile: PublisherProfile | None = None) -> tuple[int, int]:
+    featured = slot.get("slot_id") == "featured" or slot.get("purpose") == "featured_image"
+    return 800, 600 if featured or profile is None else profile.inline_minimum_height()

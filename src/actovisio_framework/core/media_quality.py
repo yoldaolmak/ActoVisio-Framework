@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Dict
+from typing import Any, Dict, Mapping
 
 
 BAD_METADATA_TOKENS = {"depositphotos", "shutterstock", "getty", "istock", "alamy"}
@@ -124,6 +124,68 @@ def _has_anchor_support(value: str, anchors: list[str]) -> bool:
         return False
     anchor_set = _expand_anchor_tokens(set(anchors))
     return bool(phrase_tokens & anchor_set)
+
+
+def observation_subjects(result: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """Accept only the bounded pixel-observation fields, never contextual metadata."""
+    groups: list[list[str]] = []
+    for field in ("visible_subjects", "uncertain"):
+        value = result.get(field)
+        if not isinstance(value, list) or len(value) > 12:
+            raise ValueError("invalid observation list")
+        if not all(isinstance(item, str) and 0 < len(item.strip()) <= 120 for item in value):
+            raise ValueError("invalid observation phrase")
+        groups.append(list(dict.fromkeys(item.strip() for item in value)))
+    # A model can violate the affirmative noun-phrase contract. Keep explicit
+    # negation and hedging out of positive anchors, including mixed phrases.
+    nonaffirmative = re.compile(
+        r"\b(?:no|not|never|without|absent|missing|unseen|maybe|possibly|possible|"
+        r"probably|uncertain|unclear|unknown|unidentified|cannot|can't|could|might|"
+        r"appears?|seems?|suspected|imagined|hypothetical)\b|\blooks? like\b", re.I,
+    )
+    visible = [item for item in groups[0] if not nonaffirmative.search(item)]
+    uncertain = groups[1] + [item for item in groups[0] if nonaffirmative.search(item)]
+    return visible, list(dict.fromkeys(uncertain))
+
+
+def compare_visual_observation(
+    observation: Mapping[str, Any], expected: str, *, image_sha256: str,
+) -> dict[str, Any]:
+    """Compare observed subject phrases with an editorial need after observation.
+
+    Existing multilingual anchor expansion provides a lexical signal only.
+    No overlap is unknown, not absence. A match never verifies a named
+    landmark, confers rights, or overrides a rejected Fit Score.
+    """
+    receipt: dict[str, Any] = {"status": "not_evaluable", "shared_anchors": [], "identity_verified": False}
+    if (
+        observation.get("status") != "observed"
+        or not isinstance(observation.get("source"), str)
+        or not observation["source"].strip()
+        or not isinstance(observation.get("receipt_id"), str)
+        or not observation["receipt_id"].strip()
+        or observation.get("context_independent") is not True
+        or not isinstance(image_sha256, str)
+        or not re.fullmatch(r"[a-f0-9]{64}", image_sha256)
+        or not isinstance(observation.get("input_sha256"), str)
+        or not re.fullmatch(r"[a-f0-9]{64}", observation["input_sha256"])
+        or not isinstance(observation.get("model"), str)
+        or not observation["model"].strip()
+        or observation.get("image_sha256") != image_sha256
+    ):
+        return receipt
+    try:
+        subjects, uncertain = observation_subjects(observation)
+    except ValueError:
+        return receipt
+    subject_tokens = _tokenize_phrase(" ".join(subjects))
+    uncertainty_tokens = _tokenize_phrase(" ".join(uncertain))
+    common = sorted((subject_tokens - uncertainty_tokens) & _tokenize_phrase(expected))
+    if common:
+        receipt.update({"status": "anchor_match", "shared_anchors": common})
+    else:
+        receipt["status"] = "no_supported_anchor"
+    return receipt
 
 
 def validate_metadata(metadata: Dict, post_context: Dict, *, duplicate_title: bool = False) -> list[str]:

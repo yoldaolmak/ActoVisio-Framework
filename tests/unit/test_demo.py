@@ -79,7 +79,15 @@ def test_sample_output_produced(tmp_path, monkeypatch):
     assert "provenance_packs" in data, "Output must contain provenance_packs"
     assert "cms_placement" in data, "Output must contain cms_placement"
     assert data["planning_diagnostics"]["algorithm"] == "deterministic_maximum_weight_assignment"
-    assert data["planning_diagnostics"]["coverage_ratio"] == 1.0
+    # No demo candidate supports the conclusion independently of the other
+    # sections. Coverage must reflect abstention, not reward misplacement.
+    assert data["planning_diagnostics"]["coverage_ratio"] == 0.75
+    assert data["planning_diagnostics"]["unfilled_slots"] == ["section_2"]
+    assert {pack["slot_id"] for pack in data["provenance_packs"]} == {
+        "featured", "section_0", "section_1",
+    }
+    assert data["review_alternatives"]["section_2"] == []
+    assert all(score["decision"] == "rejected" for score in data["fit_scores"]["section_2"])
     assert data["source_path"] == "sample-article.md"
     assert data["visual_brief"]["source_path"] == "sample-article.md"
 

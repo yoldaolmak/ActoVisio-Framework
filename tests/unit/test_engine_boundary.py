@@ -17,6 +17,7 @@ from actovisio_framework import api, demo
 from actovisio_framework.core.profile import PublisherProfile
 from actovisio_framework.data.demo_candidates import MOCK_CANDIDATES
 from actovisio_framework.engine.planner import PLAN_LABEL, build_visual_plan
+from actovisio_framework.testing import sample_candidate
 
 
 ARTICLE = Path(__file__).resolve().parents[2] / "examples" / "articles" / "travel-guide.md"
@@ -28,7 +29,10 @@ def plan() -> dict:
         ARTICLE,
         PublisherProfile.get_default_profile(),
         use_real_sources=False,
-        fallback_candidates=MOCK_CANDIDATES,
+        fallback_candidates=[
+            {**sample_candidate("kyoto"), "provider": "local", "keywords": ["kyoto", "itinerary"]},
+            *MOCK_CANDIDATES,
+        ],
         fallback_mode="demo",
     )
 

@@ -1,12 +1,44 @@
 # Changelog
 
-## [0.14.0] - Unreleased
+## [0.15.0] - Unreleased
+
+### Added
+
+- Opt-in bounded section-specific source discovery and positive section
+  coverage before score-based image assignment.
+- Opt-in H3 subsection targets and publisher-specific inline minimum height
+  (500–600 pixels, minimum width 800); featured-image policy remains unchanged.
+- Experimental provider-independent pixel observation and separate lexical
+  comparison, with source and input digests, caller-supplied inference receipt
+  checks, uncertainty handling, and no implicit provider fallback.
+
+### Fixed
+
+- Preserve named subjects in retrieval queries even when other sections
+  mention them; use unique global assignment coverage to identify gaps.
+- Reject conflicting candidate identities and inconsistent section,
+  dimension, and placement evidence.
+- Preserve Unicode-normalized contextual matching and distinguish shared
+  context from positive subsection evidence.
+- Remove embedded source metadata from explicitly submitted observation
+  pixels and correct the legacy LM Studio MIME/base64 ordering.
+
+### Compatibility
+
+- Retain public planning signatures, schema 1, profile version 1, MIT license,
+  and legacy entry-point groups. New publisher options remain opt-in.
+- Published 0.14.0 and legacy 0.13.0 remain unchanged. No claim of live model,
+  publisher, commercial or consumer-product acceptance.
+
+## [0.14.0] - 2026-11-28
 
 - Adopt `actovisio-framework` distribution and CLI and `actovisio_framework` imports.
 - Deprecated: legacy package/import/CLI names remain available through a separate
   compatibility distribution pinned to the matching canonical release.
 - Retain schema-1 Decision Packs, plugin entry-point groups, configuration and
-  historic release identity. No publication or Product integration is claimed.
+  historic release identity. Canonical `actovisio-framework` 0.14.0 is published
+  on PyPI; separate legacy compatibility wheel publication and Product
+  integration remain independent gates.
 
 ## [0.13.0] - 2026-11-24
 
