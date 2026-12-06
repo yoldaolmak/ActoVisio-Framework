@@ -72,6 +72,56 @@ and sees outstanding rights questions. The WordPress reference must pass
 mocked Gutenberg fixtures before any live, permissioned trial. Local CI
 and a real editor's successful review are distinct evidence.
 
+## Scoped capability roadmaps
+
+Preserve the existing one-article review slice and editorial policy/resilience priority. These scopes refine that roadmap, not new packages or a parallel sequence. Real Gutenberg review is bounded; asset file/provider match, production editor feedback and publish execution remain separate.
+
+These are addressable refinements of existing work, not an additional backlog.
+All gates below are prospective. Read the current [contributor contract](../AGENTS.md)
+and the relevant section. Use existing positive and negative regression checks,
+independent review, exact revision and postmerge verification. No external
+effect, credentials, new service, release, or license grant follows.
+
+### Visual Brief and Candidate Evidence
+
+- Scope and evidence: Derive article context, candidate provenance and constraints; preserve provider failures.
+- Bounded acceptance: Independently trace exact source evidence and section intent; subject mismatch, missing data, rights unknown and no-image controls.
+- Subsequent use: verify actual independently reviewed outcome on the authorized
+  scope. Retain failures, unknowns, and meaningful comparators. Do not infer
+  commercial adoption or live release from tests.
+
+### Visual Scoring and Assignment
+
+- Scope and evidence: Compare candidate relevance, placement and diversity under explicit policy.
+- Bounded acceptance: Independent labeled positive/negative and look-alike cases; compare against meaningful baseline, retain rejected candidates and uncertainty.
+- Subsequent use: verify actual independently reviewed outcome on the authorized
+  scope. Retain failures, unknowns, and meaningful comparators. Do not infer
+  commercial adoption or live release from tests.
+
+### Decision Pack and Review
+
+- Scope and evidence: Exact plan, bound alternatives, editor accept/replace/reject and immutable preview/diff.
+- Bounded acceptance: Independent wrong-post, tampered fingerprint, forged replacement, role and rights negatives; zero CMS mutations in review.
+- Subsequent use: verify actual independently reviewed outcome on the authorized
+  scope. Retain failures, unknowns, and meaningful comparators. Do not infer
+  commercial adoption or live release from tests.
+
+### Editorial Policy and Resilience
+
+- Scope and evidence: Version policy, alternate simulation and coverage/diversity diagnostics driven by observed failure.
+- Bounded acceptance: Independent versioned regression, old pack compatibility and scope/rights; actual production editor feedback separate.
+- Subsequent use: verify actual independently reviewed outcome on the authorized
+  scope. Retain failures, unknowns, and meaningful comparators. Do not infer
+  commercial adoption or live release from tests.
+
+### Reference Adapters
+
+- Scope and evidence: Plan→Review→Preview Diff; scoped capability checks and dry runs.
+- Bounded acceptance: Independent clean-install/API compatibility, actual editor review and no unauthorized CMS mutation; publish execution separate.
+- Subsequent use: verify actual independently reviewed outcome on the authorized
+  scope. Retain failures, unknowns, and meaningful comparators. Do not infer
+  commercial adoption or live release from tests.
+
 ## After the review slice
 
 - **Editorial policy and resilience:** versioned visual rules, alternate-image
