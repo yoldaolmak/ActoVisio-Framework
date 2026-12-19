@@ -1,7 +1,5 @@
 # Working in ActoVisio Framework
 
-**Founder context limit (binding):** Do not request or enumerate ACTONET/MCP tool schemas; use only the already-available task-specific tool contract, or stop if unavailable. Never read the retired Decivate omnibus issue (no. 2) or its comment history. Start with active task, latest scoped checkpoint, exact PR SHA, independent acceptance evidence and current authority/blockers. Stop before context saturation.
-
 This is the standing change contract, not a product roadmap or an operations
 runbook. Product scope is defined in
 [Core/Product Boundary](docs/architecture/core-product-boundary.md); current
