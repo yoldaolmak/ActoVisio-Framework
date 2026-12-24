@@ -10,7 +10,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, private-ci-server]
     timeout-minutes: 15
     strategy:
       matrix:
