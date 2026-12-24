@@ -7,7 +7,7 @@ name = "pictovap-external-html-review"
 version = "0.1.0"
 description = "Standalone HTML review renderer plugin for Pictovap."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "MIT"
 dependencies = ["actovisio-framework>=0.14,<0.15"]
 
